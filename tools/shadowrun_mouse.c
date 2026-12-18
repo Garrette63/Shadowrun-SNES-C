@@ -11,6 +11,7 @@
  *   $01E6/$01EA  latched/newly-pressed joypad (bit 15 = B ... bit 0 = R)
  *   $01F0/$01F2  cursor X/Y, 8.8 fixed point (high byte = screen pixel)
  *   $01F4        cursor mode: 0 none, $FFFF hand, $FFFE weapon, $FFFD magic
+ *   $01F6/$01FA  target kind/object slot under the glove (negative: none)
  *   $0200/$0202  cursor reference origin for the active mode
  *   $0204        cursor tile DMA request ($FFFF/$FFFE/$FFFD)
  *   $1D79/$1D7B  weapon/magic targeting flags
@@ -286,6 +287,112 @@ static void upload_cursor_source(uint8_t bank, uint16_t address,
     }
 }
 
+/* A 64-byte OBJ character source is two SNES 4bpp 8x8 tiles side by side
+ * (16x8).  Decode the two sources of an item picture into one 16x16 pixel
+ * image; re-encode and upload it after optional integer scaling. */
+static void decode_icon_source(const uint8_t *d, uint8_t px[16][16],
+                               int y0) {
+    for (int half = 0; half < 2; half++) {
+        const uint8_t *t = d + half * 32;
+        for (int r = 0; r < 8; r++) {
+            uint8_t p0 = t[r * 2], p1 = t[r * 2 + 1];
+            uint8_t p2 = t[16 + r * 2], p3 = t[16 + r * 2 + 1];
+            for (int c = 0; c < 8; c++) {
+                int bit = 7 - c;
+                px[y0 + r][half * 8 + c] = (uint8_t)(
+                    ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1) |
+                    (((p2 >> bit) & 1) << 2) | (((p3 >> bit) & 1) << 3));
+            }
+        }
+    }
+}
+
+static void encode_icon_tile(const uint8_t px[16][16], int x0, int y0,
+                             uint8_t *t) {
+    for (int r = 0; r < 8; r++) {
+        uint8_t p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+        for (int c = 0; c < 8; c++) {
+            uint8_t v = px[y0 + r][x0 + c];
+            int bit = 7 - c;
+            p0 |= (uint8_t)((v & 1) << bit);
+            p1 |= (uint8_t)(((v >> 1) & 1) << bit);
+            p2 |= (uint8_t)(((v >> 2) & 1) << bit);
+            p3 |= (uint8_t)(((v >> 3) & 1) << bit);
+        }
+        t[r * 2] = p0;
+        t[r * 2 + 1] = p1;
+        t[16 + r * 2] = p2;
+        t[16 + r * 2 + 1] = p3;
+    }
+}
+
+static void upload_icon_pixels(const uint8_t px[16][16]) {
+    uint8_t top[64], bottom[64];
+    encode_icon_tile(px, 0, 0, top);
+    encode_icon_tile(px, 8, 0, top + 32);
+    encode_icon_tile(px, 0, 8, bottom);
+    encode_icon_tile(px, 8, 8, bottom + 32);
+    for (int i = 0; i < 64; i += 2) {
+        uint16_t lo = top[i], hi = top[i + 1];
+        snesrecomp_write_vram((uint16_t)(i >> 1), (uint16_t)(lo | (hi << 8)));
+        lo = bottom[i];
+        hi = bottom[i + 1];
+        snesrecomp_write_vram((uint16_t)(0x100 + (i >> 1)),
+                              (uint16_t)(lo | (hi << 8)));
+    }
+}
+
+/* Small item pictures (e.g. the 4x4 Iced Tea source) are drawn at their world
+ * sprite size in a 16x16 slot.  Scale their inked area up by an integer factor
+ * so the cursor shows a legible icon, centering it in the 16x16 cursor tile. */
+static bool upload_item_cursor_icon(const SrItemIcon *item) {
+    uint8_t raw0[64], raw1[64];
+    for (int i = 0; i < 64; i++) {
+        raw0[i] = bus_read8((uint8_t)item->src0_bank,
+                            (uint16_t)(item->src0_addr + i));
+        raw1[i] = bus_read8((uint8_t)item->src1_bank,
+                            (uint16_t)(item->src1_addr + i));
+    }
+    uint8_t px[16][16] = {{0}};
+    decode_icon_source(raw0, px, 0);
+    decode_icon_source(raw1, px, 8);
+    int minx = 16, miny = 16, maxx = -1, maxy = -1;
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            if (!px[y][x]) continue;
+            if (x < minx) minx = x;
+            if (x > maxx) maxx = x;
+            if (y < miny) miny = y;
+            if (y > maxy) maxy = y;
+        }
+    }
+    if (maxx < 0) return false;
+    int w = maxx - minx + 1, h = maxy - miny + 1;
+    int scale = 1;
+    while (scale < 4 && w * (scale + 1) <= 16 && h * (scale + 1) <= 16)
+        scale++;
+    if (scale > 1) {
+        uint8_t scaled[16][16] = {{0}};
+        int nw = w * scale, nh = h * scale;
+        int ox = (16 - nw) / 2, oy = (16 - nh) / 2;
+        for (int ry = 0; ry < nh; ry++) {
+            for (int cx = 0; cx < nw; cx++) {
+                scaled[oy + ry][ox + cx] =
+                    px[miny + ry / scale][minx + cx / scale];
+            }
+        }
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) px[y][x] = scaled[y][x];
+    } else {
+        /* Preserve the raw tile bytes exactly for full-size icons. */
+        upload_cursor_source((uint8_t)item->src0_bank, item->src0_addr, 0);
+        upload_cursor_source((uint8_t)item->src1_bank, item->src1_addr, 0x100);
+        return true;
+    }
+    upload_icon_pixels(px);
+    return true;
+}
+
 static void refresh_cursor_tile(uint8_t *w) {
     uint16_t mode = wread16(w, 0x01F4);
     if (!cursor_mode_active(mode)) return;
@@ -295,11 +402,7 @@ static void refresh_cursor_tile(uint8_t *w) {
      * VRAM layout as the normal hand/weapon cursor. */
     if (cursor_target_mode_active(w)) {
         const SrItemIcon *item = item_icon_for_kind(target_item_kind(w));
-        if (item) {
-            upload_cursor_source((uint8_t)item->src0_bank, item->src0_addr, 0);
-            upload_cursor_source((uint8_t)item->src1_bank, item->src1_addr, 0x100);
-            return;
-        }
+        if (item && upload_item_cursor_icon(item)) return;
     }
 
     uint16_t src;
@@ -719,13 +822,14 @@ void sr_input_override(uint16_t *mask) {
 
     if (s_target_cancel_hold > 0) {
         if (cursor_target_choice_active(w)) {
-            /* Put the glove over empty space after the pointer update, then
-             * send the target-choice B button.  This makes the script take
-             * its no-target cancel branch instead of confirming a target. */
-            wwrite16(w, 0x01D4, 0x0300);
-            wwrite16(w, 0x01D6, 0x0300);
-            wwrite16(w, 0x01DA, 0xFFFF);
-            wwrite16(w, 0x01DE, 0xFFFF);
+            /* Move the glove cursor off any target, clear the target kind and
+             * object slot, then send the target-choice B button.  The choice
+             * loop rescans with $80BC8E before reading the button, so the
+             * cursor must not stay over an object or B would confirm it. */
+            wwrite16(w, 0x01F0, 0x0300);
+            wwrite16(w, 0x01F2, 0x0300);
+            wwrite16(w, 0x01F6, 0xFFFF);
+            wwrite16(w, 0x01FA, 0xFFFF);
             *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
             s_target_cancel_hold--;
         } else {
@@ -739,8 +843,8 @@ void sr_input_override(uint16_t *mask) {
              * target prompt and returned to field play.  Clear the stale
              * target-choice words and put the normal hand cursor back. */
             wwrite16(w, 0x1DC3, 0x0000);
-            wwrite16(w, 0x01DA, 0xFFFF);
-            wwrite16(w, 0x01DE, 0xFFFF);
+            wwrite16(w, 0x01F6, 0xFFFF);
+            wwrite16(w, 0x01FA, 0xFFFF);
             wwrite16(w, 0x01D79, 0x0000);
             wwrite16(w, 0x01D7B, 0x0000);
             begin_hand_mode(w, false);
@@ -795,6 +899,10 @@ void sr_input_override(uint16_t *mask) {
  * the target while the pad is held.  In mouse mode the cursor is already at
  * the host pointer, so run only the game's target scan. */
 static void sr_be3d_wrapper(void) {
+    /* During right-click cancellation, leave the target words cleared so the
+     * choice reads the no-target cancel branch instead of re-acquiring the
+     * object under the mouse pointer. */
+    if (s_target_cancel_hold > 0) return;
     if (mouse_gameplay_active()) {
         uint8_t *w = bus_get_wram();
         if (w && cursor_mode_active(wread16(w, 0x01F4))) {
@@ -820,6 +928,7 @@ static void sr_be3d_wrapper(void) {
 }
 
 static void sr_bc8e_wrapper(void) {
+    if (s_target_cancel_hold > 0) return;
     if (mouse_gameplay_active()) {
         uint8_t *w = bus_get_wram();
         if (w) {
