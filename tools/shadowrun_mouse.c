@@ -93,16 +93,6 @@ static bool cursor_mode_active(uint16_t mode) {
  * cursor and confirm the object. */
 static uint16_t target_item_kind(const uint8_t *w);
 
-static bool item_prompt_matches(const uint8_t *w, const uint8_t *prompt, int len) {
-    for (int off = 0; off <= 0x200 - len; off++) {
-        int i = 0;
-        while (i < len && w[0x21A0u + (uint32_t)(off + i)] == prompt[i])
-            i++;
-        if (i == len) return true;
-    }
-    return false;
-}
-
 static bool item_target_prompt_active(const uint8_t *w) {
     /* The scripted "Use on:" prompt is a 3-row, 7-column window and the
      * "Give to:" prompt is a 3-row, 8-column window; both are fixed at the
@@ -117,12 +107,7 @@ static bool item_target_prompt_active(const uint8_t *w) {
         if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
         if (wread16(w, 0x2000u + (uint32_t)(i * 2)) == 0x05C4u) return true;
     }
-    /* The prompt window is identifiable by its rendered text.  The target
-     * label can overwrite the shared text buffer, so this is a fallback. */
-    static const uint8_t use_prompt[] = { 'U', 's', 'e', ' ', 'o', 'n', ':', 0 };
-    static const uint8_t give_prompt[] = { 'G', 'i', 'v', 'e', ' ', 't', 'o', ':', 0 };
-    return item_prompt_matches(w, use_prompt, (int)sizeof(use_prompt)) ||
-           item_prompt_matches(w, give_prompt, (int)sizeof(give_prompt));
+    return false;
 }
 
 static bool cursor_target_choice_active(const uint8_t *w) {
@@ -265,16 +250,38 @@ static bool object_kind_present(const uint8_t *w, uint16_t kind) {
     return false;
 }
 
-/* The item-use/give script creates the held item as the first live item actor
- * before the target prompt appears.  Object kind words are at $7E:3F04,
- * indexed by the even object slot. */
+/* The item-use/give script creates the held item as a live actor object at the
+ * player's position before the target prompt appears.  Object kind words are
+ * at $7E:3F04, indexed by the even object slot; the player's object slot is
+ * at $7E:0CDE.  Pick the nearest icon-capable object to the player so a scene
+ * actor in an earlier object slot (e.g. an Orc) is not mistaken for the item. */
 static uint16_t target_item_kind(const uint8_t *w) {
     if (!w) return 0xFFFFu;
+    uint16_t player_slot = wread16(w, 0x0CDE);
+    bool player_valid = player_slot <= 0x56u && !(player_slot & 1u);
+    int px = player_valid ? (int)wread16(w, 0x0E44 + player_slot) : 0;
+    int py = player_valid ? (int)wread16(w, 0x0E9C + player_slot) : 0;
+    int ph = player_valid ? (int)wread16(w, 0x0EF4 + player_slot) : 0;
+    uint16_t best_kind = 0xFFFFu;
+    int best_distance = 0x7FFFFFFF;
     for (int slot = 0; slot <= 0x56; slot += 2) {
+        if (player_valid && slot == player_slot) continue;
         uint16_t kind = wread16(w, 0x3F04 + slot);
-        if (item_icon_for_kind(kind)) return kind;
+        if (!item_icon_for_kind(kind)) continue;
+        if (!player_valid) return kind;
+        int x = (int)wread16(w, 0x0E44 + slot);
+        int y = (int)wread16(w, 0x0E9C + slot);
+        int h = (int)wread16(w, 0x0EF4 + slot);
+        int dx = x >= px ? x - px : px - x;
+        int dy = y >= py ? y - py : py - y;
+        int dh = h >= ph ? h - ph : ph - h;
+        int distance = dx + dy + dh;
+        if (distance < best_distance) {
+            best_distance = distance;
+            best_kind = kind;
+        }
     }
-    return 0xFFFFu;
+    return best_kind;
 }
 
 static void upload_cursor_source(uint8_t bank, uint16_t address,
@@ -287,112 +294,6 @@ static void upload_cursor_source(uint8_t bank, uint16_t address,
     }
 }
 
-/* A 64-byte OBJ character source is two SNES 4bpp 8x8 tiles side by side
- * (16x8).  Decode the two sources of an item picture into one 16x16 pixel
- * image; re-encode and upload it after optional integer scaling. */
-static void decode_icon_source(const uint8_t *d, uint8_t px[16][16],
-                               int y0) {
-    for (int half = 0; half < 2; half++) {
-        const uint8_t *t = d + half * 32;
-        for (int r = 0; r < 8; r++) {
-            uint8_t p0 = t[r * 2], p1 = t[r * 2 + 1];
-            uint8_t p2 = t[16 + r * 2], p3 = t[16 + r * 2 + 1];
-            for (int c = 0; c < 8; c++) {
-                int bit = 7 - c;
-                px[y0 + r][half * 8 + c] = (uint8_t)(
-                    ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1) |
-                    (((p2 >> bit) & 1) << 2) | (((p3 >> bit) & 1) << 3));
-            }
-        }
-    }
-}
-
-static void encode_icon_tile(const uint8_t px[16][16], int x0, int y0,
-                             uint8_t *t) {
-    for (int r = 0; r < 8; r++) {
-        uint8_t p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-        for (int c = 0; c < 8; c++) {
-            uint8_t v = px[y0 + r][x0 + c];
-            int bit = 7 - c;
-            p0 |= (uint8_t)((v & 1) << bit);
-            p1 |= (uint8_t)(((v >> 1) & 1) << bit);
-            p2 |= (uint8_t)(((v >> 2) & 1) << bit);
-            p3 |= (uint8_t)(((v >> 3) & 1) << bit);
-        }
-        t[r * 2] = p0;
-        t[r * 2 + 1] = p1;
-        t[16 + r * 2] = p2;
-        t[16 + r * 2 + 1] = p3;
-    }
-}
-
-static void upload_icon_pixels(const uint8_t px[16][16]) {
-    uint8_t top[64], bottom[64];
-    encode_icon_tile(px, 0, 0, top);
-    encode_icon_tile(px, 8, 0, top + 32);
-    encode_icon_tile(px, 0, 8, bottom);
-    encode_icon_tile(px, 8, 8, bottom + 32);
-    for (int i = 0; i < 64; i += 2) {
-        uint16_t lo = top[i], hi = top[i + 1];
-        snesrecomp_write_vram((uint16_t)(i >> 1), (uint16_t)(lo | (hi << 8)));
-        lo = bottom[i];
-        hi = bottom[i + 1];
-        snesrecomp_write_vram((uint16_t)(0x100 + (i >> 1)),
-                              (uint16_t)(lo | (hi << 8)));
-    }
-}
-
-/* Small item pictures (e.g. the 4x4 Iced Tea source) are drawn at their world
- * sprite size in a 16x16 slot.  Scale their inked area up by an integer factor
- * so the cursor shows a legible icon, centering it in the 16x16 cursor tile. */
-static bool upload_item_cursor_icon(const SrItemIcon *item) {
-    uint8_t raw0[64], raw1[64];
-    for (int i = 0; i < 64; i++) {
-        raw0[i] = bus_read8((uint8_t)item->src0_bank,
-                            (uint16_t)(item->src0_addr + i));
-        raw1[i] = bus_read8((uint8_t)item->src1_bank,
-                            (uint16_t)(item->src1_addr + i));
-    }
-    uint8_t px[16][16] = {{0}};
-    decode_icon_source(raw0, px, 0);
-    decode_icon_source(raw1, px, 8);
-    int minx = 16, miny = 16, maxx = -1, maxy = -1;
-    for (int y = 0; y < 16; y++) {
-        for (int x = 0; x < 16; x++) {
-            if (!px[y][x]) continue;
-            if (x < minx) minx = x;
-            if (x > maxx) maxx = x;
-            if (y < miny) miny = y;
-            if (y > maxy) maxy = y;
-        }
-    }
-    if (maxx < 0) return false;
-    int w = maxx - minx + 1, h = maxy - miny + 1;
-    int scale = 1;
-    while (scale < 4 && w * (scale + 1) <= 16 && h * (scale + 1) <= 16)
-        scale++;
-    if (scale > 1) {
-        uint8_t scaled[16][16] = {{0}};
-        int nw = w * scale, nh = h * scale;
-        int ox = (16 - nw) / 2, oy = (16 - nh) / 2;
-        for (int ry = 0; ry < nh; ry++) {
-            for (int cx = 0; cx < nw; cx++) {
-                scaled[oy + ry][ox + cx] =
-                    px[miny + ry / scale][minx + cx / scale];
-            }
-        }
-        for (int y = 0; y < 16; y++)
-            for (int x = 0; x < 16; x++) px[y][x] = scaled[y][x];
-    } else {
-        /* Preserve the raw tile bytes exactly for full-size icons. */
-        upload_cursor_source((uint8_t)item->src0_bank, item->src0_addr, 0);
-        upload_cursor_source((uint8_t)item->src1_bank, item->src1_addr, 0x100);
-        return true;
-    }
-    upload_icon_pixels(px);
-    return true;
-}
-
 static void refresh_cursor_tile(uint8_t *w) {
     uint16_t mode = wread16(w, 0x01F4);
     if (!cursor_mode_active(mode)) return;
@@ -402,7 +303,11 @@ static void refresh_cursor_tile(uint8_t *w) {
      * VRAM layout as the normal hand/weapon cursor. */
     if (cursor_target_mode_active(w)) {
         const SrItemIcon *item = item_icon_for_kind(target_item_kind(w));
-        if (item && upload_item_cursor_icon(item)) return;
+        if (item) {
+            upload_cursor_source((uint8_t)item->src0_bank, item->src0_addr, 0);
+            upload_cursor_source((uint8_t)item->src1_bank, item->src1_addr, 0x100);
+            return;
+        }
     }
 
     uint16_t src;
