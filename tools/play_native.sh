@@ -16,6 +16,8 @@
 # Speed tiers: F1 = 1X   F2 = 2X   F3 = 3X (Options also has clickable 1X/2X/3X buttons).
 # Mouse: in-game cursor follows the mouse during field play; left click = Select/Confirm/Fire
 # (plus hand action on targets), right click = toggle hand/weapon cursor mode; Jake stands still while aiming.
+# In a scripted Use-on item-target state, the cursor shows the item graphic;
+# right click cancels the use action and returns to the normal hand cursor.
 # In game menus/dialogue choices: wheel = move selection up/down, left click = select/confirm, right click = back/cancel.
 # Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.
 # Options -> Mouse Aim toggles the whole mouse-control layer (persisted as mouse_aim= in smk_config.ini).

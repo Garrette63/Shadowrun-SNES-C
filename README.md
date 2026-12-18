@@ -260,7 +260,9 @@ created `extracted_data/` with its ROM bank files.
   configured Start press or Enter/click advances or skips toward the title/main
   menu faster. When an inventory item enters its
   **Use on:** targeting state, the mouse hand cursor stays active and follows
-  the pointer; left click selects/confirms the target object. While the
+  the pointer; left click selects/confirms the target object. During this
+  targeting state the cursor shows the selected item's graphic, and **right
+  click cancels the use action**, returning to the normal hand cursor. While the
   weapon cursor is active Jake stands still to aim and fire. The
   whole mouse-aiming layer can be enabled/disabled from **Options → Mouse Aim**
   (persisted as `mouse_aim=1/0` in `smk_config.ini`); when disabled the game

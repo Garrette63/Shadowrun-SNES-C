@@ -26,6 +26,7 @@
 #include "snesrecomp/input.h"
 #include "snesrecomp/menu_overlay.h"
 #include "snesrecomp/platform.h"
+#include "shadowrun_item_icons.h"
 
 extern void gen_80DFDE(void);
 extern void gen_80BE3D(void);
@@ -67,6 +68,7 @@ static bool     s_start_menu_seen;
 static bool     s_intro_prev_enter;
 static bool     s_skip_prev_enter;
 static int      s_intro_skip_hold;
+static int      s_target_cancel_hold;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
 
@@ -86,11 +88,18 @@ static bool cursor_mode_active(uint16_t mode) {
  * $1DC3 is set while the script waits for a target.  Treat that as active
  * targeting rather than as a dialogue/menu, so the host mouse can move the
  * cursor and confirm the object. */
-static bool cursor_target_mode_active(const uint8_t *w) {
+static bool cursor_target_choice_active(const uint8_t *w) {
     if (!w) return false;
     if (sr_game_menu_loop_active()) return false;
     return wread16(w, 0x01F4) == 0xFFFFu &&
            wread16(w, 0x1DC3) == 0xFFFFu;
+}
+
+static bool cursor_target_mode_active(const uint8_t *w) {
+    /* The action glove itself is FFFF while the script waits for a target;
+     * stale $1DC3 values can remain from a closed context menu. */
+    return cursor_target_choice_active(w) &&
+           wread16(w, 0x01D8) == 0xFFFFu;
 }
 
 /* True when the field cursor/input layer should stay live.  The field input
@@ -195,25 +204,82 @@ static bool mask_has_movement(uint16_t mask) {
  * DMA channel 0.  Issuing that every frame can corrupt a scripted map loader
  * that is writing VRAM across frame boundaries, so refresh the reserved
  * cursor words directly and leave all PPU transfer state untouched. */
+
+static const SrItemIcon *item_icon_for_kind(uint16_t kind) {
+    for (size_t i = 0; i < sizeof(sr_item_icons) / sizeof(sr_item_icons[0]); i++) {
+        if (sr_item_icons[i].kind == kind) return &sr_item_icons[i];
+    }
+    return NULL;
+}
+
+static int abs_diff(int a, int b) {
+    return a >= b ? a - b : b - a;
+}
+
+/* The item-use script creates its item as an actor object at the player's
+ * position while the "Use on:" choice is active.  Find the nearest object
+ * whose kind has a picture source; that is the item being held for the use
+ * action.  Other scene objects with pictures normally remain farther away. */
+static uint16_t target_item_kind(const uint8_t *w) {
+    if (!w) return 0xFFFFu;
+    uint16_t player_slot = wread16(w, 0x0CC2);
+    if (player_slot > 0x56u || (player_slot & 1u)) return 0xFFFFu;
+    int px = (int)wread16(w, 0x0E28 + player_slot);
+    int py = (int)wread16(w, 0x0E80 + player_slot);
+    int ph = (int)wread16(w, 0x0ED8 + player_slot);
+    uint16_t best_kind = 0xFFFFu;
+    int best_distance = 0x7FFFFFFF;
+    for (int slot = 0; slot <= 0x56; slot += 2) {
+        if (slot == player_slot) continue; /* the player figure is not the held item */
+        uint16_t kind = wread16(w, 0x3F28 + slot);
+        if (!item_icon_for_kind(kind)) continue;
+        int x = (int)wread16(w, 0x0E28 + slot);
+        int y = (int)wread16(w, 0x0E80 + slot);
+        int h = (int)wread16(w, 0x0ED8 + slot);
+        int distance = abs_diff(x, px) + abs_diff(y, py) + abs_diff(h, ph);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best_kind = kind;
+        }
+    }
+    /* An item actor is created at the player's position; a scene object far
+     * away must not replace the normal hand cursor. */
+    return best_distance <= 0x40 ? best_kind : 0xFFFFu;
+}
+
+static void upload_cursor_source(uint8_t bank, uint16_t address,
+                                 uint16_t vram_word) {
+    for (int i = 0; i < 64; i += 2) {
+        uint16_t lo = bus_read8(bank, (uint16_t)(address + i));
+        uint16_t hi = bus_read8(bank, (uint16_t)(address + i + 1));
+        snesrecomp_write_vram((uint16_t)(vram_word + (i >> 1)),
+                              (uint16_t)(lo | (hi << 8)));
+    }
+}
+
 static void refresh_cursor_tile(uint8_t *w) {
     uint16_t mode = wread16(w, 0x01F4);
     if (!cursor_mode_active(mode)) return;
+
+    /* During item targeting, use the selected item's first action picture as
+     * the cursor.  The two picture halves use the same VRAM layout as the
+     * normal hand/weapon cursor. */
+    if (cursor_target_mode_active(w)) {
+        const SrItemIcon *item = item_icon_for_kind(target_item_kind(w));
+        if (item) {
+            upload_cursor_source((uint8_t)item->src0_bank, item->src0_addr, 0);
+            upload_cursor_source((uint8_t)item->src1_bank, item->src1_addr, 0x100);
+            return;
+        }
+    }
 
     uint16_t src;
     if (mode == 0xFFFE) src = 0xFB8A;      /* weapon */
     else if (mode == 0xFFFD) src = 0xFC8A; /* magic */
     else src = 0xFC0A;                     /* hand */
 
-    for (int i = 0; i < 64; i += 2) {
-        uint16_t lo = bus_read8(0x8D, (uint16_t)(src + i));
-        uint16_t hi = bus_read8(0x8D, (uint16_t)(src + i + 1));
-        snesrecomp_write_vram((uint16_t)(i >> 1), (uint16_t)(lo | (hi << 8)));
-
-        lo = bus_read8(0x8D, (uint16_t)(src + 64 + i));
-        hi = bus_read8(0x8D, (uint16_t)(src + 64 + i + 1));
-        snesrecomp_write_vram((uint16_t)(0x100 + (i >> 1)),
-                              (uint16_t)(lo | (hi << 8)));
-    }
+    upload_cursor_source(0x8D, src, 0);
+    upload_cursor_source(0x8D, (uint16_t)(src + 64), 0x100);
 }
 
 static void update_cursor_from_mouse(uint8_t *w) {
@@ -553,8 +619,14 @@ void sr_input_override(uint16_t *mask) {
         }
         if (right_new) {
             if (cursor_target_mode_active(w)) {
-                /* B/Select are the target-cancel path; do not switch to the
-                 * weapon cursor while the game is waiting for an item target. */
+                /* Cancel the scripted "Use on:" choice: make the glove find
+                 * no target and release B on the next input polls.  B is the
+                 * game's target-choice cancel button; without a target under
+                 * the glove the use action ends instead of confirming it. */
+                wwrite16(w, 0x01D8, 0x0000);
+                wwrite16(w, 0x01DA, 0xFFFF);
+                wwrite16(w, 0x01DE, 0xFFFF);
+                s_target_cancel_hold = 2;
             } else if (s_weapon_mode) {
                 s_weapon_mode = false;
                 if (left_down) s_suppress_left = true;
@@ -567,8 +639,22 @@ void sr_input_override(uint16_t *mask) {
                 cur_mode = 0xFFFE;
             }
         }
+        if (s_target_cancel_hold > 0) {
+            if (cursor_target_choice_active(w)) {
+                /* Keep the target empty while the game's choice loop samples pad
+                 * input; otherwise a target under the cursor would re-arm it. */
+                wwrite16(w, 0x01D8, 0x0000);
+                wwrite16(w, 0x01DA, 0xFFFF);
+                wwrite16(w, 0x01DE, 0xFFFF);
+                *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+                s_target_cancel_hold--;
+            } else {
+                s_target_cancel_hold = 0;
+            }
+        }
     } else {
         s_suppress_left = false;
+        if (!gameplay) s_target_cancel_hold = 0;
     }
 
     if (!left_down) s_suppress_left = false;
