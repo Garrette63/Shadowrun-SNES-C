@@ -23,6 +23,20 @@ static uint32_t s_title_fallback_frame = 0;
  * the live input filter lets Enter/mouse clicks send Start to skip the initial
  * company/intro screens and opening cinematic. */
 static bool s_startup_intro_skip = false;
+/* The game's modal menu loop ($80A654/$80A632) waits on NMI via $81B05D with
+ * return PC $80A67A every frame it is accepting input.  Track that loop so the
+ * live mouse layer can keep modal menus (status item list, item context menu,
+ * field context menus/dialogue choices) in menu mode even when stale cursor
+ * variables or a paused field script would otherwise look like field play. */
+static bool s_game_menu_seen = false;
+static uint32_t s_game_menu_frame = 0;
+
+bool sr_game_menu_loop_active(void) {
+    if (!s_game_menu_seen) return false;
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return false;
+    return (uint32_t)(sn->frames - s_game_menu_frame) <= 2u;
+}
 /* The company/copyright screens are a fixed boot routine ($81E77D) whose
  * long frame-wait loops ignore the controller entirely.  When a live skip
  * request arrives while that routine is running, its wait calls are completed
@@ -241,14 +255,20 @@ bool sr_native_ui_fast_call(uint32_t snes_addr) {
         s_company_skip_requested = false;
     }
     if (snes_addr == 0x81B05Du) {
+        uint32_t ret = recomp_native_current_return_pc();
+        if (ret == 0x80A67Au) {
+            Snes *sn = snesrecomp_get_snes();
+            s_game_menu_seen = true;
+            if (sn) s_game_menu_frame = sn->frames;
+        }
         /* $81B05D latches the frame counter and returns on the next NMI.
          * The status-screen reveal loop at $80E43A calls it once per window
          * step; the scripted-dialogue setup at $80940C pauses 61 frames after
          * the portrait fade-in before showing its choice list. Skipping those
          * waits completes the reveal/dialogue setup immediately in live play.
-         * Do not skip ordinary gameplay frame waits. */
+         * Do not skip ordinary gameplay frame waits, and do not skip the modal
+         * menu loop itself (it needs its per-frame input polling). */
         if (!sr_fast_ui_enabled()) return false;
-        uint32_t ret = recomp_native_current_return_pc();
         return ret == 0x80E43Eu || ret == 0x809410u;
     }
     switch (snes_addr) {
@@ -346,6 +366,7 @@ void sr_native_boot(void) {
      * reset-vector fetch) before entering the reset handler; keep PPU/APU phase
      * identical to snes_runFrame. */
     s_startup_intro_skip = true;
+    s_game_menu_seen = false;
     recomp_tick(54);
     g_cpu.S = 0x01FD;
     recomp_native_set_pc(0x00E34Cu);

@@ -34,6 +34,7 @@ extern void gen_80DF35(void);
 extern void gen_80DE91(void);
 extern void gen_80A912(void);
 extern void gen_80C03B(void);
+extern bool sr_game_menu_loop_active(void);
 extern void gen_81AC79(void);
 extern void gen_81AC6B(void);
 extern void gen_81AC85(void);
@@ -87,6 +88,7 @@ static bool cursor_mode_active(uint16_t mode) {
  * cursor and confirm the object. */
 static bool cursor_target_mode_active(const uint8_t *w) {
     if (!w) return false;
+    if (sr_game_menu_loop_active()) return false;
     return wread16(w, 0x01F4) == 0xFFFFu &&
            wread16(w, 0x1DC3) == 0xFFFFu;
 }
@@ -99,6 +101,7 @@ static bool cursor_target_mode_active(const uint8_t *w) {
  * status menu even while aiming.  Scripted item targeting is the exception:
  * the game has deliberately entered "Use on:" mode and needs the cursor. */
 static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
+    if (sr_game_menu_loop_active()) return false;
     if (cursor_target_mode_active(w)) return true;
     if (!s_have_gameplay_frame) return false;
     if ((s_frame - s_last_gameplay_frame) <= 4) return true;
@@ -485,8 +488,13 @@ void sr_input_override(uint16_t *mask) {
         if (start_held) s_start_menu_seen = true;
         else s_start_menu_seen = false;
     }
-    bool gameplay = field_input_live || (wram && cur_mode != 0 &&
-                                         field_layer_active(cur_mode, wram));
+    /* A live game menu/context-menu loop overrides field/target heuristics:
+     * modal menus can leave stale cursor/target values (e.g. $1DC3=$FFFF)
+     * behind, and they may run while the field script is still live. */
+    bool game_menu_loop = sr_game_menu_loop_active();
+    bool gameplay = !game_menu_loop &&
+                    (field_input_live || (wram && cur_mode != 0 &&
+                                          field_layer_active(cur_mode, wram)));
     if (!gameplay && wram && cur_mode != 0) {
         /* Moving from field into a menu/dialogue: hide the stale mouse cursor
          * so the game's own menu rendering/input is clean.  Returning to field
