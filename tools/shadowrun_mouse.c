@@ -90,28 +90,40 @@ static bool cursor_mode_active(uint16_t mode) {
  * $1DC3 is set while the script waits for a target.  Treat that as active
  * targeting rather than as a dialogue/menu, so the host mouse can move the
  * cursor and confirm the object. */
+static uint16_t target_item_kind(const uint8_t *w);
+
+static bool use_on_prompt_active(const uint8_t *w) {
+    static const uint8_t prompt[] = { 'U', 's', 'e', ' ', 'o', 'n', ':', 0 };
+    for (int off = 0; off <= 0x200 - (int)sizeof(prompt); off++) {
+        int i = 0;
+        while (i < (int)sizeof(prompt) &&
+               w[0x21A0u + (uint32_t)(off + i)] == prompt[i])
+            i++;
+        if (i == (int)sizeof(prompt)) return true;
+    }
+    return false;
+}
+
 static bool cursor_target_choice_active(const uint8_t *w) {
     if (!w) return false;
     if (sr_game_menu_loop_active()) return false;
     if (wread16(w, 0x01F4) != 0xFFFFu ||
         wread16(w, 0x1DC3) != 0xFFFFu)
         return false;
-    /* The "Use on:" prompt is a notice window.  The same cursor/target words
-     * can remain in ordinary field play, so require an open notice. */
-    for (int i = 0; i < 4; i++) {
-        uint16_t window = wread16(w, 0x0216u + (uint32_t)(i * 2));
-        uint16_t frames = wread16(w, 0x021Eu + (uint32_t)(i * 2));
-        if (!(window & 0x8000u) && frames != 0 && frames != 0xFFFFu)
-            return true;
-    }
-    return false;
+    /* The scripted "Use on:" prompt is identifiable by its rendered text.
+     * Other notices (Examine/Pick Up) retain the same cursor/target words
+     * and must not activate item targeting. */
+    return use_on_prompt_active(w);
 }
 
 static bool cursor_target_mode_active(const uint8_t *w) {
     /* The scripted target choice keeps the hand cursor and $1DC3 set while
      * the field input script is suspended.  Do not require $01D8 here: the
-     * glove kind is only latched after the first movement in this state. */
-    return cursor_target_choice_active(w);
+     * glove kind is only latched after the first movement in this state.
+     * Also require the held item actor at the member position: arbitrary
+     * notices (Examine, Pick Up, etc.) retain the same cursor/target words. */
+    return cursor_target_choice_active(w) &&
+           target_item_kind(w) != 0xFFFFu;
 }
 
 /* True when the field cursor/input layer should stay live.  The field input
@@ -228,10 +240,6 @@ static int abs_diff(int a, int b) {
     return a >= b ? a - b : b - a;
 }
 
-/* The item-use script creates its item as an actor object at the player's
- * position while the "Use on:" choice is active.  Find the nearest object
- * whose kind has a picture source; that is the item being held for the use
- * action.  Other scene objects with pictures normally remain farther away. */
 static bool object_kind_present(const uint8_t *w, uint16_t kind) {
     for (int slot = 0; slot <= 0x56; slot += 2) {
         if (wread16(w, 0x3F28 + slot) == kind) return true;
@@ -239,39 +247,40 @@ static bool object_kind_present(const uint8_t *w, uint16_t kind) {
     return false;
 }
 
+/* The item-use script creates its item as an actor object at the selected
+ * member's position while the "Use on:" choice is active.  Find an object
+ * at that exact position (rounding is at most the two low coordinate bits),
+ * not a pickup merely lying near the player. */
 static uint16_t target_item_kind(const uint8_t *w) {
     if (!w) return 0xFFFFu;
-    uint16_t player_slot = wread16(w, 0x0CC2);
-    bool player_valid = player_slot <= 0x56u && !(player_slot & 1u);
-    int px = player_valid ? (int)wread16(w, 0x0E28 + player_slot) : 0;
-    int py = player_valid ? (int)wread16(w, 0x0E80 + player_slot) : 0;
-    int ph = player_valid ? (int)wread16(w, 0x0ED8 + player_slot) : 0;
+    /* MEMBER_OBJECT ($1F5C) is the status member used as createActorItem's
+     * position source in useItem.  It is not always populated in this
+     * suspended script state; then fall back to the first live item-picture
+     * object, which is only consulted while the exact "Use on:" prompt is up. */
+    uint16_t member_slot = wread16(w, 0x1F5C);
+    bool member_valid = member_slot <= 0x56u && !(member_slot & 1u);
+    int mx = member_valid ? (int)wread16(w, 0x0E28 + member_slot) : 0;
+    int my = member_valid ? (int)wread16(w, 0x0E80 + member_slot) : 0;
+    int mh = member_valid ? (int)wread16(w, 0x0ED8 + member_slot) : 0;
     uint16_t best_kind = 0xFFFFu;
     int best_distance = 0x7FFFFFFF;
     for (int slot = 0; slot <= 0x56; slot += 2) {
-        if (player_valid && slot == player_slot) continue; /* the player figure is not the held item */
+        if (member_valid && slot == member_slot) continue; /* the member figure is not the held item */
         uint16_t kind = wread16(w, 0x3F28 + slot);
         if (!item_icon_for_kind(kind)) continue;
-        if (!player_valid) {
-            /* A scripted target choice can suspend the normal player slot
-             * bookkeeping.  The item actor is the first live object carrying
-             * an item picture in that state. */
-            best_kind = kind;
-            break;
-        }
+        if (!member_valid) return kind;
         int x = (int)wread16(w, 0x0E28 + slot);
         int y = (int)wread16(w, 0x0E80 + slot);
         int h = (int)wread16(w, 0x0ED8 + slot);
-        int distance = abs_diff(x, px) + abs_diff(y, py) + abs_diff(h, ph);
+        int distance = abs_diff(x, mx) + abs_diff(y, my) + abs_diff(h, mh);
         if (distance < best_distance) {
             best_distance = distance;
             best_kind = kind;
         }
     }
-    if (!player_valid) return best_kind;
-    /* An item actor is created at the player's position; a scene object far
-     * away must not replace the normal hand cursor. */
-    return best_distance <= 0x40 ? best_kind : 0xFFFFu;
+    /* An item actor is created from the member's position (>>2 then <<2);
+     * a pickup on the floor is not at the same point. */
+    return best_distance <= 9 ? best_kind : 0xFFFFu;
 }
 
 static void upload_cursor_source(uint8_t bank, uint16_t address,
