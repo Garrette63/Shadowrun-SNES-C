@@ -19,6 +19,9 @@ savestates/
 saves/
 savegames/
 
+# Temporary release assets (only added to release tag commits)
+/release-assets/
+
 # Deprecated external emulation cores (not part of the strict native build)
 third_party/lakesnes/
 third_party/bsnes-libretro/

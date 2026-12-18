@@ -15,6 +15,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <direct.h>
+#define SRRUN_MKDIR(path) _mkdir(path)
+#else
+#define SRRUN_MKDIR(path) mkdir(path, 0777)
+#endif
 
 extern Snes *snesrecomp_get_snes(void);
 
@@ -183,7 +189,7 @@ int main(int argc, char **argv) {
             const int16_t *samples = snesrecomp_get_audio_samples(&count);
             char dir[1024], path[1100];
             snprintf(dir, sizeof(dir), "%s/frame_%05d", audio_dir, f);
-            mkdir(dir, 0777);
+            SRRUN_MKDIR(dir);
             snprintf(path, sizeof(path), "%s/audio.s16", dir);
             FILE *af = fopen(path, "wb");
             if (af) {

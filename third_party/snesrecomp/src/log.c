@@ -18,6 +18,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>
 #else
 #include <unistd.h>
 #endif
@@ -306,6 +307,22 @@ void snesrecomp_log_set_level(SnesRecompLogLevel level) {
     s_log_level = level;
 }
 
+static void log_current_time(struct timespec *ts) {
+#if defined(_WIN32)
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER ui;
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    const uint64_t epoch = 116444736000000000ULL;
+    uint64_t t = ui.QuadPart > epoch ? ui.QuadPart - epoch : 0;
+    ts->tv_sec = (time_t)(t / 10000000ULL);
+    ts->tv_nsec = (long)((t % 10000000ULL) * 100ULL);
+#else
+    timespec_get(ts, TIME_UTC);
+#endif
+}
+
 SnesRecompLogLevel snesrecomp_log_get_level(void) {
     return s_log_level;
 }
@@ -322,7 +339,7 @@ void snesrecomp_log_vwrite(SnesRecompLogLevel level, const char *file,
     vsnprintf(msg, sizeof(msg), fmt ? fmt : "", args);
 
     struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
+    log_current_time(&ts);
     struct tm tmv;
 #if defined(_WIN32)
     localtime_s(&tmv, &ts.tv_sec);

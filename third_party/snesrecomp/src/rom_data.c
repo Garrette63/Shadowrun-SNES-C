@@ -13,7 +13,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <direct.h>
 #include <sys/stat.h>
+#define ROM_DATA_MKDIR(path) _mkdir(path)
+#else
+#include <sys/stat.h>
+#define ROM_DATA_MKDIR(path) mkdir(path, 0755)
+#endif
 
 #define SNES_BANK_SIZE 32768u
 #define COPIER_HEADER_SIZE 512u
@@ -86,7 +93,7 @@ static uint8_t *read_file(const char *path, size_t *out_size,
 }
 
 static bool ensure_dir(const char *path, char *message, size_t message_size) {
-    if (mkdir(path, 0755) == 0) return true;
+    if (ROM_DATA_MKDIR(path) == 0) return true;
     if (errno == EEXIST) {
         struct stat st;
         if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return true;
