@@ -93,15 +93,16 @@ static bool cursor_mode_active(uint16_t mode) {
 static uint16_t target_item_kind(const uint8_t *w);
 
 static bool use_on_prompt_active(const uint8_t *w) {
-    /* The active "Use on:" notice is a 3-row, 7-column window.  Its record
-     * remains active even when a target's name text replaces the rendered
-     * shared text buffer. */
+    /* The active "Use on:" prompt is a 3-row, 7-column window fixed at the
+     * bottom-left (screen tile position $05C4).  A plain target label can also
+     * be 7x3 (e.g. "Scalpel"), but target labels are right-aligned near
+     * $05E6-$05F2 and must not activate item targeting. */
     for (int i = 0; i < 16; i++) {
         uint16_t active = wread16(w, 0x0242u + (uint32_t)(i * 2));
         if (active != 0xFFFFu) continue;
         if (wread16(w, 0x2020u + (uint32_t)(i * 2)) != 7) continue;
         if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
-        return true;
+        if (wread16(w, 0x2000u + (uint32_t)(i * 2)) == 0x05C4u) return true;
     }
     static const uint8_t prompt[] = { 'U', 's', 'e', ' ', 'o', 'n', ':', 0 };
     for (int off = 0; off <= 0x200 - (int)sizeof(prompt); off++) {
