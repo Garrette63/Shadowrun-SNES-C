@@ -19,6 +19,7 @@
 # In a scripted Use-on item-target state, the cursor shows the item graphic;
 # right click cancels the use action and returns to the normal hand cursor.
 # In game menus/dialogue choices: wheel = move selection up/down, left click = select/confirm, right click = back/cancel.
+# In the field action context menu, R (E / right shoulder) uses the shortcut shown next to the entry: Open/Close doors and Talk to NPCs (Talk <R>).
 # Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.
 # Options -> Mouse Aim toggles the whole mouse-control layer (persisted as mouse_aim= in smk_config.ini).
 # Options -> Wide View toggles extra world columns with native 256 centered (persisted as wide_view=).

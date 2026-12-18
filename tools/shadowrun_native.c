@@ -372,6 +372,15 @@ void sr_native_boot(void) {
     recomp_native_set_pc(0x00E34Cu);
 }
 
+/* Live-only action-menu helpers called by the patched generated code. */
+uint16_t sr_action_talk_r_hotkey(void) {
+    return platform_is_headless() ? 0x0000u : 0x0010u; /* SNES R */
+}
+
+uint16_t sr_action_r_actions_mask(void) {
+    return platform_is_headless() ? 0x0610u : 0x0612u; /* include Talk ($0002) live */
+}
+
 /* Wide View OAM helpers called by the patched generated actor emitters. */
 bool sr_wide_enabled(void) {
     return snesrecomp_wide_view_enabled();

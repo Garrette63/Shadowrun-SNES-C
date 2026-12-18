@@ -94,6 +94,8 @@ rm -f work/gen/routines_native.before
 # Make actor sprite OAM emitters wide-view aware (runtime gated; native output
 # stays byte-identical).
 python3 tools/patch_wide_emitters.py work/gen/game_gen_native.c
+# Give glove-action Talk the R-button hotkey/prompt used by doors (live only).
+python3 tools/patch_action_hotkeys.py work/gen/game_gen_native.c
 
 gcc "${CFLAGS_SR[@]}" -no-pie -o build/srrun_native tools/srrun.c \
   work/gen/game_gen_native.c work/gen/vm_gen.c tools/shadowrun_native.c \
