@@ -4,9 +4,10 @@ This project decompiles and reimplements the SNES game *Shadowrun (USA)* as a na
 port built on the vendored `snesrecomp` toolkit (`third_party/snesrecomp`).
 
 The ROM `Shadowrun (USA).sfc` is required locally and is not committed. The
-enhanced soundtrack is included under `enhanced/Soundtrack/`; the optional
-launcher logo/theme files under `enhanced/` remain local and are not included
-in the public repository.
+enhanced soundtrack and launcher artwork/theme are included under `enhanced/`
+(`enhanced/Soundtrack/`, `enhanced/Launcher Logo.png`, `enhanced/Launcher Theme`).
+Start Game in the startup launcher is enabled only after Extract ROM Data has
+created `extracted_data/` with its ROM bank files.
 
 ## Supported target: strict native build
 

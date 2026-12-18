@@ -26,12 +26,10 @@ savegames/
 third_party/lakesnes/
 third_party/bsnes-libretro/
 
-# ROM-derived disassembly and optional launcher artwork/theme are not
+# ROM-derived disassembly and documentation screenshots are not
 # redistributed in the public repository
 asm/
 docs/images/
-enhanced/Launcher Logo.png
-enhanced/Launcher Theme
 
 # Python
 __pycache__/

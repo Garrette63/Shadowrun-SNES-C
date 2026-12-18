@@ -12,7 +12,8 @@
 #define SNESRECOMP_EXTRACTED_BANKS_DIR "extracted_data/banks"
 #define SNESRECOMP_EXTRACTED_MANIFEST "extracted_data/manifest.ini"
 
-/* True when a structurally valid extracted-data manifest is present. */
+/* True when a structurally valid extracted-data manifest is present together
+ * with every expected 32 KiB bank file. */
 bool snesrecomp_extracted_data_available(void);
 
 /* Extract a headerless LoROM image into SNESRECOMP_EXTRACTED_DATA_DIR as one

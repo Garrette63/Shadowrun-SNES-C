@@ -177,7 +177,17 @@ static bool parse_manifest(ExtractedManifest *m, char *message,
 
 bool snesrecomp_extracted_data_available(void) {
     ExtractedManifest m;
-    return parse_manifest(&m, NULL, 0);
+    if (!parse_manifest(&m, NULL, 0)) return false;
+    for (uint32_t i = 0; i < m.banks; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/bank_%02u.bin",
+                 SNESRECOMP_EXTRACTED_BANKS_DIR, i);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size != (off_t)SNES_BANK_SIZE)
+            return false;
+    }
+    return true;
 }
 
 bool snesrecomp_extracted_data_extract(const char *rom_path,

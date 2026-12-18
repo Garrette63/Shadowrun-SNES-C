@@ -9,6 +9,7 @@
 #include "snesrecomp/launcher_screen.h"
 #include "snesrecomp/platform.h"
 #include "snesrecomp/savestate.h"
+#include "snesrecomp/rom_data.h"
 #include "snesrecomp/menu_overlay.h"
 #include "snesrecomp/input.h"
 #include "launcher_font.h"
@@ -457,9 +458,24 @@ static MainAction main_action_at(const Launcher *L, int i) {
 }
 
 static bool main_item_disabled(const Launcher *L, int i) {
+    MainAction action = main_action_at(L, i);
     /* ROM extraction is only available on the standalone startup launcher;
      * once the game is running it must stay grayed out in the pause menu. */
-    return L->resume_mode && main_action_at(L, i) == MA_EXTRACT;
+    if (action == MA_EXTRACT && L->resume_mode) return true;
+    /* The startup launcher can only enter the game once extracted ROM data
+     * with its bank files is present. */
+    if (action == MA_START && !L->resume_mode &&
+        !snesrecomp_extracted_data_available())
+        return true;
+    return false;
+}
+
+static const char *main_disabled_notice(const Launcher *L, int i) {
+    if (L->resume_mode && main_action_at(L, i) == MA_EXTRACT)
+        return "EXTRACT ROM IS ONLY AVAILABLE AT STARTUP";
+    if (!L->resume_mode && main_action_at(L, i) == MA_START)
+        return "EXTRACT ROM DATA TO ENABLE START GAME";
+    return "UNAVAILABLE";
 }
 
 static const char *main_label_at(const Launcher *L, int i) {
@@ -1505,8 +1521,8 @@ static void back_to_main(Launcher *L) {
 static void activate(Launcher *L) {
     if (L->page == LP_MAIN) {
         if (main_item_disabled(L, L->main_sel)) {
-            snprintf(L->notice, sizeof(L->notice),
-                     "EXTRACT ROM IS ONLY AVAILABLE AT STARTUP");
+            snprintf(L->notice, sizeof(L->notice), "%s",
+                     main_disabled_notice(L, L->main_sel));
             return;
         }
         switch (main_action_at(L, L->main_sel)) {
@@ -1795,8 +1811,8 @@ static void hit_activate(Launcher *L, const Hit *hit) {
     switch (hit->kind) {
         case HIT_MAIN:
             if (main_item_disabled(L, hit->id)) {
-                snprintf(L->notice, sizeof(L->notice),
-                         "EXTRACT ROM IS ONLY AVAILABLE AT STARTUP");
+                snprintf(L->notice, sizeof(L->notice), "%s",
+                         main_disabled_notice(L, hit->id));
                 break;
             }
             L->main_sel = hit->id;
@@ -2284,6 +2300,8 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
         L.display_mode = SNES_DISPLAY_BORDERLESS;
     L.page = LP_MAIN;
     L.main_sel = 0;
+    if (!L.resume_mode && !snesrecomp_extracted_data_available())
+        L.main_sel = main_index_for_action(&L, MA_EXTRACT);
     L.opt_sel = 0;
     L.pad_prev[0] = L.pad_prev[1] = L.pad_prev[2] = L.pad_prev[3] = 0;
     open_pads(&L);
@@ -2334,7 +2352,14 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
         SDL_RenderPresent(renderer);
 
         frames++;
-        if (auto_start && frames >= 2) { L.start = true; L.done = true; }
+        if (auto_start && frames >= 2) {
+            int start_i = main_index_for_action(&L, MA_START);
+            if (main_action_at(&L, start_i) == MA_START &&
+                !main_item_disabled(&L, start_i)) {
+                L.start = true;
+                L.done = true;
+            }
+        }
 
         if (!L.done) {
             double elapsed = (double)(SDL_GetPerformanceCounter() - frame_start) * 1000.0 / (double)freq;
