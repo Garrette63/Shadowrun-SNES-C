@@ -93,6 +93,8 @@ static bool cursor_mode_active(uint16_t mode) {
  * cursor and confirm the object. */
 static uint16_t target_item_kind(const uint8_t *w);
 
+static void wwrite16(uint8_t *w, uint32_t a, uint16_t v);
+
 static bool item_target_prompt_active(const uint8_t *w) {
     /* The scripted "Use on:" prompt is a 3-row, 7-column window and the
      * "Give to:" prompt is a 3-row, 8-column window; both are fixed at the
@@ -108,6 +110,36 @@ static bool item_target_prompt_active(const uint8_t *w) {
         if (wread16(w, 0x2000u + (uint32_t)(i * 2)) == 0x05C4u) return true;
     }
     return false;
+}
+
+/* The target name box sits in the bottom-right label area used by the glove
+ * target scanner ($05E6-$05F2, row 3).  When a scripted target choice is
+ * cancelled, the normal $80BC8E out-of-range path can be bypassed before it
+ * runs $80BE2B, leaving this window record active after the prompt closes.
+ * Close any leftover label records and restore the window allocator's
+ * high-water handle so later windows reuse the freed slot. */
+static void release_target_label_windows(uint8_t *w) {
+    bool changed = false;
+    for (int i = 0; i < 16; i++) {
+        uint32_t active_addr = 0x0242u + (uint32_t)(i * 2);
+        if (wread16(w, active_addr) != 0xFFFFu) continue;
+        if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
+        uint16_t map = wread16(w, 0x2000u + (uint32_t)(i * 2));
+        if (map < 0x05E6u || map > 0x05F2u) continue;
+        wwrite16(w, active_addr, 0x0000u);
+        changed = true;
+    }
+    if (!changed) return;
+    int highest = -1;
+    for (int i = 15; i >= 0; i--) {
+        if (wread16(w, 0x0242u + (uint32_t)(i * 2)) == 0xFFFFu) {
+            highest = i;
+            break;
+        }
+    }
+    /* $0220 is the highest active window handle; when no window is active it
+     * uses $FFFE so the next open increments to handle 0. */
+    wwrite16(w, 0x0220u, highest < 0 ? 0xFFFEu : (uint16_t)(highest * 2));
 }
 
 static bool cursor_target_choice_active(const uint8_t *w) {
@@ -728,13 +760,16 @@ void sr_input_override(uint16_t *mask) {
     if (s_target_cancel_hold > 0) {
         if (cursor_target_choice_active(w)) {
             /* Move the glove cursor off any target, clear the target kind and
-             * object slot, then send the target-choice B button.  The choice
-             * loop rescans with $80BC8E before reading the button, so the
-             * cursor must not stay over an object or B would confirm it. */
+             * object slot, release any target-name box, then send the
+             * target-choice B button.  The choice loop rescans with $80BC8E
+             * before reading the button, so the cursor must not stay over an
+             * object or B would confirm it; the wrapper also suppresses that
+             * rescan while this cancellation is pending. */
             wwrite16(w, 0x01F0, 0x0300);
             wwrite16(w, 0x01F2, 0x0300);
             wwrite16(w, 0x01F6, 0xFFFF);
             wwrite16(w, 0x01FA, 0xFFFF);
+            release_target_label_windows(w);
             *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
             s_target_cancel_hold--;
         } else {
@@ -752,6 +787,7 @@ void sr_input_override(uint16_t *mask) {
             wwrite16(w, 0x01FA, 0xFFFF);
             wwrite16(w, 0x01D79, 0x0000);
             wwrite16(w, 0x01D7B, 0x0000);
+            release_target_label_windows(w);
             begin_hand_mode(w, false);
             s_weapon_mode = false;
             cur_mode = 0xFFFF;
