@@ -32,8 +32,13 @@
 #endif
 
 #ifdef _WIN32
+#include <direct.h>
 #include <windows.h>
 #include <commdlg.h>
+#define SR_PLATFORM_GETCWD _getcwd
+#else
+#include <unistd.h>
+#define SR_PLATFORM_GETCWD getcwd
 #endif
 
 #ifdef SNESRECOMP_HAS_TTF
@@ -195,6 +200,75 @@ const char *platform_asset_path(const char *relative, char *out, size_t out_size
         SDL_free(base);
     }
     return NULL;
+}
+
+static bool dir_has_game_marker(const char *dir) {
+    if (!dir || !*dir) return false;
+    static const char *const markers[] = {
+        "enhanced", "extracted_data", "smk_config.ini", NULL
+    };
+    struct stat st;
+    for (int i = 0; markers[i]; i++) {
+        char p[PATH_MAX];
+        int n = snprintf(p, sizeof(p), "%s/%s", dir, markers[i]);
+        if (n > 0 && (size_t)n < sizeof(p) && stat(p, &st) == 0)
+            return true;
+    }
+    return false;
+}
+
+static void trim_trailing_seps(char *p) {
+    size_t n = strlen(p);
+    while (n > 1 && (p[n - 1] == '/' || p[n - 1] == '\\'))
+        p[--n] = '\0';
+}
+
+const char *platform_game_dir(char *out, size_t out_size) {
+    if (!out || out_size == 0) return NULL;
+
+    char cwd[PATH_MAX];
+    if (SR_PLATFORM_GETCWD(cwd, sizeof(cwd)) && dir_has_game_marker(cwd)) {
+        trim_trailing_seps(cwd);
+        snprintf(out, out_size, "%s", cwd);
+        return out;
+    }
+
+    char *base = SDL_GetBasePath();
+    if (base) {
+        char exe_dir[PATH_MAX];
+        snprintf(exe_dir, sizeof(exe_dir), "%s", base);
+        SDL_free(base);
+        trim_trailing_seps(exe_dir);
+        if (dir_has_game_marker(exe_dir)) {
+            snprintf(out, out_size, "%s", exe_dir);
+            return out;
+        }
+        /* Repository builds live in <root>/build; package builds are at root. */
+        char parent[PATH_MAX];
+        snprintf(parent, sizeof(parent), "%s", exe_dir);
+        char *slash = strrchr(parent, '/');
+#ifdef _WIN32
+        char *bslash = strrchr(parent, '\\');
+        if (bslash && (!slash || bslash > slash)) slash = bslash;
+#endif
+        if (slash && slash != parent) {
+            *slash = '\0';
+            if (dir_has_game_marker(parent)) {
+                snprintf(out, out_size, "%s", parent);
+                return out;
+            }
+        }
+        snprintf(out, out_size, "%s", exe_dir);
+        return out;
+    }
+
+    if (cwd[0]) {
+        trim_trailing_seps(cwd);
+        snprintf(out, out_size, "%s", cwd);
+        return out;
+    }
+    snprintf(out, out_size, ".");
+    return out;
 }
 
 static bool platform_asset_dir(const char *relative, char *out, size_t out_size) {

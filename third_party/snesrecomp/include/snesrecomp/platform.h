@@ -55,6 +55,11 @@ bool platform_show_launcher(void);
  * or beside the executable. Returns out on success, NULL if not found. */
 const char *platform_asset_path(const char *relative, char *out, size_t out_size);
 
+/* Resolve the writable game directory (repository/package root) for local data
+ * such as saves/: the working directory when it contains game files, otherwise
+ * the executable's directory (or its parent for a build/ executable). */
+const char *platform_game_dir(char *out, size_t out_size);
+
 /* Load/stream a startup-launcher MP3 through the main SDL audio device. The
  * launcher is responsible for calling pump() each frame and stop() on exit;
  * no launcher music plays during the in-game pause menu. */

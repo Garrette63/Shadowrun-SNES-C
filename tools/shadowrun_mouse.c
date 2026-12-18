@@ -62,6 +62,8 @@ static int      s_quickcast_queue;
 static int      s_quickcast_hold;
 static int      s_quickcast_gap;
 static bool     s_start_menu_seen;
+static bool     s_intro_prev_enter;
+static int      s_intro_skip_hold;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
 
@@ -389,26 +391,51 @@ void sr_input_override(uint16_t *mask) {
         return;
     }
 
-    /* In-game title/main menu fallback: Arrow keys always drive the cursor and
-     * Enter (or keypad Enter) confirms as Start, regardless of the configured
-     * keyboard/gamepad bindings.  This is ORed on top of the normal bindings
-     * and only takes effect while the game's title front-end is active. */
-    extern bool sr_title_menu_fallback_active(void);
-    if (sr_title_menu_fallback_active()) {
-        const Uint8 *keys = SDL_GetKeyboardState(NULL);
-        if (keys[SDL_SCANCODE_UP])    *mask |= (uint16_t)(1u << SNES_BTN_IDX_UP);
-        if (keys[SDL_SCANCODE_DOWN])  *mask |= (uint16_t)(1u << SNES_BTN_IDX_DOWN);
-        if (keys[SDL_SCANCODE_LEFT])  *mask |= (uint16_t)(1u << SNES_BTN_IDX_LEFT);
-        if (keys[SDL_SCANCODE_RIGHT]) *mask |= (uint16_t)(1u << SNES_BTN_IDX_RIGHT);
-        if (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER])
-            *mask |= (uint16_t)(1u << SNES_BTN_IDX_START);
-    }
-
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+    bool enter_down = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
     uint32_t mouse_buttons = SDL_GetMouseState(NULL, NULL);
     bool left_down  = (mouse_buttons & SDL_BUTTON_LMASK) != 0;
     bool left_new   = platform_mouse_left_take() > 0;
     bool right_new  = platform_mouse_right_take() > 0;
     int wheel       = platform_mouse_wheel_take();
+
+    /* Startup intro/company screens/opening cinematic: Enter (on a fresh press)
+     * and any mouse click send Start to advance/skip.  This is active only
+     * between a fresh reset and the title front-end or first field frame; the
+     * native glue clears the flag as soon as either appears. */
+    extern bool sr_startup_intro_skip_active(void);
+    extern void sr_startup_request_skip(void);
+    if (sr_startup_intro_skip_active()) {
+        if ((enter_down && !s_intro_prev_enter) || left_new || right_new) {
+            s_intro_skip_hold = 2;
+            sr_startup_request_skip();
+        }
+        s_intro_prev_enter = enter_down;
+        if (s_intro_skip_hold > 0) {
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_START);
+            s_intro_skip_hold--;
+        }
+        menu_mouse_override(mask, false, false, false, 0);
+        SDL_ShowCursor(SDL_ENABLE);
+        return;
+    }
+    /* In-game title/main menu fallback: Arrow keys always drive the cursor and
+     * Enter (or keypad Enter) confirms as Start, regardless of the configured
+     * keyboard/gamepad bindings.  This is ORed on top of the normal bindings
+     * and only takes effect while the game's title front-end is active.  Enter
+     * uses a fresh press so holding it through the intro skip cannot select
+     * START NEW GAME as soon as the title appears. */
+    extern bool sr_title_menu_fallback_active(void);
+    if (sr_title_menu_fallback_active()) {
+        if (keys[SDL_SCANCODE_UP])    *mask |= (uint16_t)(1u << SNES_BTN_IDX_UP);
+        if (keys[SDL_SCANCODE_DOWN])  *mask |= (uint16_t)(1u << SNES_BTN_IDX_DOWN);
+        if (keys[SDL_SCANCODE_LEFT])  *mask |= (uint16_t)(1u << SNES_BTN_IDX_LEFT);
+        if (keys[SDL_SCANCODE_RIGHT]) *mask |= (uint16_t)(1u << SNES_BTN_IDX_RIGHT);
+        if (enter_down && !s_intro_prev_enter)
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_START);
+    }
+    s_intro_prev_enter = enter_down;
+    s_intro_skip_hold = 0;
 
     /* Field gameplay is identified by $80DFDE being invoked by the script
      * engine.  The command can be suspended for scripted actions (firing), so

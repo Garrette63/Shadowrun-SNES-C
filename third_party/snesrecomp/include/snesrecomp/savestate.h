@@ -10,10 +10,12 @@
 #define SNESRECOMP_QUICKSAVE_SLOT_BASE SNESRECOMP_SAVESTATE_SLOTS
 #define SNESRECOMP_TOTAL_SAVESTATE_SLOTS \
     (SNESRECOMP_SAVESTATE_SLOTS + SNESRECOMP_QUICKSAVE_SLOTS)
-/* Legacy/headless save directory. Live play uses the per-user save directory
- * returned by snesrecomp_savestate_dir(), with these files migrated there. */
+/* Legacy/headless save directory. Live play stores saves in a "saves" folder
+ * inside the game directory returned by platform_game_dir(), with legacy
+ * savestates/ and the previous per-user save location migrated there. */
 #define SNESRECOMP_SAVESTATE_DIR "savestates"
 #define SNESRECOMP_SAVESTATE_LEGACY_DIR SNESRECOMP_SAVESTATE_DIR
+#define SNESRECOMP_SAVESTATE_LOCAL_DIR "saves"
 #define SNESRECOMP_SAVESTATE_BACKUP_SUBDIR "backups"
 
 /* Save slot IDs 0..9 are the ten free slots (slot_01..10). IDs 10..12 are the
@@ -22,7 +24,7 @@
  *   <save_dir>/slot_NN.png        screenshot of the saved game screen
  *   <save_dir>/slot_NN_thumb.bmp  thumbnail used by the launcher menu
  * Quick slots use the same layout under quick_NN.*. Any output buffer may be
- * NULL. Live play uses the user data directory (override with
+ * NULL. Live play stores saves in <game_dir>/saves/ (override with
  * SHADOWRUN_SAVE_DIR); headless/scripted runs keep the local savestates/ path.
  * The previous copy of each slot is kept in <save_dir>/backups/. */
 const char *snesrecomp_savestate_dir(void);

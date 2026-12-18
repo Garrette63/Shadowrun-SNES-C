@@ -7,6 +7,9 @@
 # (B/Y/A/X keyboard slots are unbound by default; use mouse or a gamepad)
 # In the in-game title/main menu, Arrow keys + Enter always work as a fallback
 # in addition to the configured controls (only on that screen).
+# During the initial company screens/opening cinematic, Enter or a mouse click
+# skips the company screens immediately and advances/skips the intro toward the
+# title/main menu faster.
 # F5 = quick save (cycles quick slots 1-2-3), F9 = quick load (most recent).
 # Escape opens the pause menu (Resume / Save Game / Load Game / Options / Controls / About / Quit).
 # Speed tiers: F1 = 1X   F2 = 2X   F3 = 3X (Options also has clickable 1X/2X/3X buttons).
@@ -16,10 +19,11 @@
 # Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.
 # Options -> Mouse Aim toggles the whole mouse-control layer (persisted as mouse_aim= in smk_config.ini).
 # Options -> Wide View toggles extra world columns with native 256 centered (persisted as wide_view=).
-# Save slots: 10 free slots live in the per-user save folder (Linux:
-# ~/.local/share/shadowrun-native/saves; override with SHADOWRUN_SAVE_DIR;
-# legacy savestates/ is migrated automatically). Each slot keeps its previous
-# copy in the save folder's backups/ subfolder, and corrupt primary states load
+# Save slots: 10 free slots live in a dedicated saves/ folder inside the game
+# directory (for the source checkout, <repo>/saves/; override with
+# SHADOWRUN_SAVE_DIR; legacy savestates/ and previous per-user saves are copied
+# in automatically). Each slot keeps its previous copy in the save folder's
+# backups/ subfolder, and corrupt primary states load from backups.
 # F5 quick-saves to 3 cycling quick slots (quick_01..03), F9 loads the newest
 # quick save. All 13 slots appear in the Save Game / Load Game browser.
 # ROM data is cached in extracted_data/ after launcher Extract ROM Data; when

@@ -57,11 +57,12 @@ created `extracted_data/` with its ROM bank files.
   open. The game window also uses the icon when `enhanced/Shadowrun Icon.png`
   is available.
 
-  Save slots live in the per-user save directory instead of the game folder:
-  on Linux `$XDG_DATA_HOME/shadowrun-native/saves` (default
-  `~/.local/share/shadowrun-native/saves`; on Windows
-  `%APPDATA%/ShadowrunNative/saves`). Override it with `SHADOWRUN_SAVE_DIR`.
-  Existing `savestates/` files are copied into the new directory on first
+  Save slots live in a dedicated `saves/` folder inside the game directory
+  (for a source checkout, `<repo>/saves/`; for a release package, the package
+  root's `saves/`). Override the location with `SHADOWRUN_SAVE_DIR`. Existing
+  legacy `savestates/` files and the previous per-user saves (Linux
+  `$XDG_DATA_HOME/shadowrun-native/saves` / `~/.local/share/shadowrun-native/saves`;
+  Windows `%APPDATA%/ShadowrunNative/saves`) are copied into `saves/` on first
   launch. Each slot has `slot_01..10` free slots plus `quick_01..03` rotating
   quick-save slots, each with `.state`, `.png`, and `_thumb.bmp`. The previous
   copy of every slot is kept in the save directory's `backups/` subfolder (for
@@ -251,7 +252,10 @@ created `extracted_data/` with its ROM bank files.
   in-game title/main menu, the keyboard Arrow keys always move the menu cursor
   and Enter (or keypad Enter) confirms as Start, regardless of custom key or
   gamepad bindings, as a fallback on top of them; this fallback is active only
-  on that title/main-menu screen.** When an inventory item enters its
+  on that title/main-menu screen.** During the initial fixed company screens,
+  **Enter** (or keypad Enter) or a mouse click skips them immediately; during
+  the opening text/cinematic, each Enter/click advances or skips toward the
+  title/main menu faster. When an inventory item enters its
   **Use on:** targeting state, the mouse hand cursor stays active and follows
   the pointer; left click selects/confirms the target object. While the
   weapon cursor is active Jake stands still to aim and fire. The

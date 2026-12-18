@@ -18,6 +18,27 @@ extern Snes *snesrecomp_get_snes(void);
 static bool s_title_fallback_seen = false;
 static uint32_t s_title_fallback_frame = 0;
 
+/* Set on a fresh boot only (not when restoring a save state) and cleared as
+ * soon as the title front-end or a field gameplay frame appears.  While true,
+ * the live input filter lets Enter/mouse clicks send Start to skip the initial
+ * company/intro screens and opening cinematic. */
+static bool s_startup_intro_skip = false;
+/* The company/copyright screens are a fixed boot routine ($81E77D) whose
+ * long frame-wait loops ignore the controller entirely.  When a live skip
+ * request arrives while that routine is running, its wait calls are completed
+ * immediately so the boot flow reaches the intro/title without the fixed
+ * 150+180-frame delays. */
+static bool s_in_company_screen = false;
+static bool s_company_skip_requested = false;
+
+bool sr_startup_intro_skip_active(void) {
+    return s_startup_intro_skip;
+}
+
+void sr_startup_request_skip(void) {
+    if (s_startup_intro_skip) s_company_skip_requested = true;
+}
+
 bool sr_title_menu_fallback_active(void) {
     if (!s_title_fallback_seen) return false;
     Snes *sn = snesrecomp_get_snes();
@@ -188,14 +209,36 @@ static void sr_vram_copy_from_wram(uint16_t vram_addr, const uint8_t *src,
 }
 
 bool sr_native_ui_fast_call(uint32_t snes_addr) {
+    /* Track the company/copyright boot screen and its fast-skip window. */
+    if (snes_addr == 0x81E77Du) {
+        s_in_company_screen = true;
+    } else if (snes_addr == 0x80A113u) {
+        /* The boot screen routine has returned and the title/intro chooser is
+         * starting; stop company fast-skipping. */
+        s_in_company_screen = false;
+        s_company_skip_requested = false;
+    }
+    if (s_in_company_screen && s_company_skip_requested &&
+        (snes_addr == 0x81EE7Cu || snes_addr == 0x81EE96u)) {
+        if (snes_addr == 0x81EE96u) g_cpu.X = 0;
+        return true;
+    }
+
     /* Track the in-game title/main menu so live Arrow keys + Enter always work
      * there as a fallback (see sr_input_override in shadowrun_mouse.c). */
     if (snes_addr == 0x81E66Fu) {
         Snes *sn = snesrecomp_get_snes();
+        s_startup_intro_skip = false;
+        s_in_company_screen = false;
+        s_company_skip_requested = false;
         s_title_fallback_seen = true;
         if (sn) s_title_fallback_frame = sn->frames;
     } else if (snes_addr == 0x81F267u) {
         s_title_fallback_seen = false;
+    } else if (snes_addr == 0x80DFDEu) {
+        s_startup_intro_skip = false;
+        s_in_company_screen = false;
+        s_company_skip_requested = false;
     }
     if (snes_addr == 0x81B05Du) {
         /* $81B05D latches the frame counter and returns on the next NMI.
@@ -302,6 +345,7 @@ void sr_native_boot(void) {
      * The genuine CPU reset path consumes 54 master cycles (reset sequence +
      * reset-vector fetch) before entering the reset handler; keep PPU/APU phase
      * identical to snes_runFrame. */
+    s_startup_intro_skip = true;
     recomp_tick(54);
     g_cpu.S = 0x01FD;
     recomp_native_set_pc(0x00E34Cu);
