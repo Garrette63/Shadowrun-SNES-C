@@ -69,6 +69,8 @@ static bool     s_intro_prev_enter;
 static bool     s_skip_prev_enter;
 static int      s_intro_skip_hold;
 static int      s_target_cancel_hold;
+static int      s_target_restore_hold;
+static uint16_t s_target_item_kind;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
 
@@ -91,15 +93,25 @@ static bool cursor_mode_active(uint16_t mode) {
 static bool cursor_target_choice_active(const uint8_t *w) {
     if (!w) return false;
     if (sr_game_menu_loop_active()) return false;
-    return wread16(w, 0x01F4) == 0xFFFFu &&
-           wread16(w, 0x1DC3) == 0xFFFFu;
+    if (wread16(w, 0x01F4) != 0xFFFFu ||
+        wread16(w, 0x1DC3) != 0xFFFFu)
+        return false;
+    /* The "Use on:" prompt is a notice window.  The same cursor/target words
+     * can remain in ordinary field play, so require an open notice. */
+    for (int i = 0; i < 4; i++) {
+        uint16_t window = wread16(w, 0x0216u + (uint32_t)(i * 2));
+        uint16_t frames = wread16(w, 0x021Eu + (uint32_t)(i * 2));
+        if (!(window & 0x8000u) && frames != 0 && frames != 0xFFFFu)
+            return true;
+    }
+    return false;
 }
 
 static bool cursor_target_mode_active(const uint8_t *w) {
-    /* The action glove itself is FFFF while the script waits for a target;
-     * stale $1DC3 values can remain from a closed context menu. */
-    return cursor_target_choice_active(w) &&
-           wread16(w, 0x01D8) == 0xFFFFu;
+    /* The scripted target choice keeps the hand cursor and $1DC3 set while
+     * the field input script is suspended.  Do not require $01D8 here: the
+     * glove kind is only latched after the first movement in this state. */
+    return cursor_target_choice_active(w);
 }
 
 /* True when the field cursor/input layer should stay live.  The field input
@@ -220,19 +232,33 @@ static int abs_diff(int a, int b) {
  * position while the "Use on:" choice is active.  Find the nearest object
  * whose kind has a picture source; that is the item being held for the use
  * action.  Other scene objects with pictures normally remain farther away. */
+static bool object_kind_present(const uint8_t *w, uint16_t kind) {
+    for (int slot = 0; slot <= 0x56; slot += 2) {
+        if (wread16(w, 0x3F28 + slot) == kind) return true;
+    }
+    return false;
+}
+
 static uint16_t target_item_kind(const uint8_t *w) {
     if (!w) return 0xFFFFu;
     uint16_t player_slot = wread16(w, 0x0CC2);
-    if (player_slot > 0x56u || (player_slot & 1u)) return 0xFFFFu;
-    int px = (int)wread16(w, 0x0E28 + player_slot);
-    int py = (int)wread16(w, 0x0E80 + player_slot);
-    int ph = (int)wread16(w, 0x0ED8 + player_slot);
+    bool player_valid = player_slot <= 0x56u && !(player_slot & 1u);
+    int px = player_valid ? (int)wread16(w, 0x0E28 + player_slot) : 0;
+    int py = player_valid ? (int)wread16(w, 0x0E80 + player_slot) : 0;
+    int ph = player_valid ? (int)wread16(w, 0x0ED8 + player_slot) : 0;
     uint16_t best_kind = 0xFFFFu;
     int best_distance = 0x7FFFFFFF;
     for (int slot = 0; slot <= 0x56; slot += 2) {
-        if (slot == player_slot) continue; /* the player figure is not the held item */
+        if (player_valid && slot == player_slot) continue; /* the player figure is not the held item */
         uint16_t kind = wread16(w, 0x3F28 + slot);
         if (!item_icon_for_kind(kind)) continue;
+        if (!player_valid) {
+            /* A scripted target choice can suspend the normal player slot
+             * bookkeeping.  The item actor is the first live object carrying
+             * an item picture in that state. */
+            best_kind = kind;
+            break;
+        }
         int x = (int)wread16(w, 0x0E28 + slot);
         int y = (int)wread16(w, 0x0E80 + slot);
         int h = (int)wread16(w, 0x0ED8 + slot);
@@ -242,6 +268,7 @@ static uint16_t target_item_kind(const uint8_t *w) {
             best_kind = kind;
         }
     }
+    if (!player_valid) return best_kind;
     /* An item actor is created at the player's position; a scene object far
      * away must not replace the normal hand cursor. */
     return best_distance <= 0x40 ? best_kind : 0xFFFFu;
@@ -619,13 +646,11 @@ void sr_input_override(uint16_t *mask) {
         }
         if (right_new) {
             if (cursor_target_mode_active(w)) {
-                /* Cancel the scripted "Use on:" choice: make the glove find
-                 * no target and release B on the next input polls.  B is the
-                 * game's target-choice cancel button; without a target under
-                 * the glove the use action ends instead of confirming it. */
-                wwrite16(w, 0x01D8, 0x0000);
-                wwrite16(w, 0x01DA, 0xFFFF);
-                wwrite16(w, 0x01DE, 0xFFFF);
+                /* Cancel the scripted "Use on:" choice.  The actual glove
+                 * position is written after the mouse cursor update below so
+                 * that update cannot put the glove back over a target. */
+                s_target_item_kind = target_item_kind(w);
+                s_target_restore_hold = 60;
                 s_target_cancel_hold = 2;
             } else if (s_weapon_mode) {
                 s_weapon_mode = false;
@@ -639,19 +664,8 @@ void sr_input_override(uint16_t *mask) {
                 cur_mode = 0xFFFE;
             }
         }
-        if (s_target_cancel_hold > 0) {
-            if (cursor_target_choice_active(w)) {
-                /* Keep the target empty while the game's choice loop samples pad
-                 * input; otherwise a target under the cursor would re-arm it. */
-                wwrite16(w, 0x01D8, 0x0000);
-                wwrite16(w, 0x01DA, 0xFFFF);
-                wwrite16(w, 0x01DE, 0xFFFF);
-                *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
-                s_target_cancel_hold--;
-            } else {
-                s_target_cancel_hold = 0;
-            }
-        }
+        if (s_target_cancel_hold > 0 && !cursor_target_choice_active(w))
+            s_target_cancel_hold = 0;
     } else {
         s_suppress_left = false;
         if (!gameplay) s_target_cancel_hold = 0;
@@ -700,6 +714,41 @@ void sr_input_override(uint16_t *mask) {
     if (!gameplay || !w) return;
 
     update_cursor_from_mouse(w);
+
+    if (s_target_cancel_hold > 0) {
+        if (cursor_target_choice_active(w)) {
+            /* Put the glove over empty space after the pointer update, then
+             * send the target-choice B button.  This makes the script take
+             * its no-target cancel branch instead of confirming a target. */
+            wwrite16(w, 0x01D4, 0x0300);
+            wwrite16(w, 0x01D6, 0x0300);
+            wwrite16(w, 0x01DA, 0xFFFF);
+            wwrite16(w, 0x01DE, 0xFFFF);
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+            s_target_cancel_hold--;
+        } else {
+            s_target_cancel_hold = 0;
+        }
+    } else if (s_target_restore_hold > 0) {
+        if ((s_target_item_kind == 0xFFFFu ||
+             !object_kind_present(w, s_target_item_kind))) {
+            /* The item-use script has removed the held item and returned to
+             * field play.  Clear the stale target-choice words and put the
+             * normal hand cursor back. */
+            wwrite16(w, 0x1DC3, 0x0000);
+            wwrite16(w, 0x01DA, 0xFFFF);
+            wwrite16(w, 0x01DE, 0xFFFF);
+            wwrite16(w, 0x01D79, 0x0000);
+            wwrite16(w, 0x01D7B, 0x0000);
+            begin_hand_mode(w, false);
+            s_weapon_mode = false;
+            cur_mode = 0xFFFF;
+            s_target_restore_hold = 0;
+            s_target_item_kind = 0xFFFFu;
+        } else {
+            s_target_restore_hold--;
+        }
+    }
 
     /* Keep the cursor graphics in sync even if the game overwrites VRAM tile
      * 0 during scene/tile loading.  This is done by the NMI wrapper's direct
