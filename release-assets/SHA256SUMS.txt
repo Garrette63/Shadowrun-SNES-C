@@ -1,0 +1,2 @@
+6746405683137e4f9732baab693ee263e8b054a9f3b63ac2cf6d67706f4fb4e3  shadowrun-native-linux-x86_64.tar.gz
+108e3b17074ac173a8e656329f5fdf8d435dd0196137ad1007affd8023945986  shadowrun-native-windows-x86_64.zip
