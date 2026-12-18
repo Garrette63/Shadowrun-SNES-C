@@ -93,6 +93,16 @@ static bool cursor_mode_active(uint16_t mode) {
 static uint16_t target_item_kind(const uint8_t *w);
 
 static bool use_on_prompt_active(const uint8_t *w) {
+    /* The active "Use on:" notice is a 3-row, 7-column window.  Its record
+     * remains active even when a target's name text replaces the rendered
+     * shared text buffer. */
+    for (int i = 0; i < 16; i++) {
+        uint16_t active = wread16(w, 0x0242u + (uint32_t)(i * 2));
+        if (active != 0xFFFFu) continue;
+        if (wread16(w, 0x2020u + (uint32_t)(i * 2)) != 7) continue;
+        if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
+        return true;
+    }
     static const uint8_t prompt[] = { 'U', 's', 'e', ' ', 'o', 'n', ':', 0 };
     for (int off = 0; off <= 0x200 - (int)sizeof(prompt); off++) {
         int i = 0;
@@ -236,51 +246,23 @@ static const SrItemIcon *item_icon_for_kind(uint16_t kind) {
     return NULL;
 }
 
-static int abs_diff(int a, int b) {
-    return a >= b ? a - b : b - a;
-}
-
 static bool object_kind_present(const uint8_t *w, uint16_t kind) {
     for (int slot = 0; slot <= 0x56; slot += 2) {
-        if (wread16(w, 0x3F28 + slot) == kind) return true;
+        if (wread16(w, 0x3F04 + slot) == kind) return true;
     }
     return false;
 }
 
-/* The item-use script creates its item as an actor object at the selected
- * member's position while the "Use on:" choice is active.  Find an object
- * at that exact position (rounding is at most the two low coordinate bits),
- * not a pickup merely lying near the player. */
+/* The item-use script creates the held item as the first live item actor
+ * before the target prompt appears.  Object kind words are at $7E:3F04,
+ * indexed by the even object slot. */
 static uint16_t target_item_kind(const uint8_t *w) {
     if (!w) return 0xFFFFu;
-    /* MEMBER_OBJECT ($1F5C) is the status member used as createActorItem's
-     * position source in useItem.  It is not always populated in this
-     * suspended script state; then fall back to the first live item-picture
-     * object, which is only consulted while the exact "Use on:" prompt is up. */
-    uint16_t member_slot = wread16(w, 0x1F5C);
-    bool member_valid = member_slot <= 0x56u && !(member_slot & 1u);
-    int mx = member_valid ? (int)wread16(w, 0x0E28 + member_slot) : 0;
-    int my = member_valid ? (int)wread16(w, 0x0E80 + member_slot) : 0;
-    int mh = member_valid ? (int)wread16(w, 0x0ED8 + member_slot) : 0;
-    uint16_t best_kind = 0xFFFFu;
-    int best_distance = 0x7FFFFFFF;
     for (int slot = 0; slot <= 0x56; slot += 2) {
-        if (member_valid && slot == member_slot) continue; /* the member figure is not the held item */
-        uint16_t kind = wread16(w, 0x3F28 + slot);
-        if (!item_icon_for_kind(kind)) continue;
-        if (!member_valid) return kind;
-        int x = (int)wread16(w, 0x0E28 + slot);
-        int y = (int)wread16(w, 0x0E80 + slot);
-        int h = (int)wread16(w, 0x0ED8 + slot);
-        int distance = abs_diff(x, mx) + abs_diff(y, my) + abs_diff(h, mh);
-        if (distance < best_distance) {
-            best_distance = distance;
-            best_kind = kind;
-        }
+        uint16_t kind = wread16(w, 0x3F04 + slot);
+        if (item_icon_for_kind(kind)) return kind;
     }
-    /* An item actor is created from the member's position (>>2 then <<2);
-     * a pickup on the floor is not at the same point. */
-    return best_distance <= 9 ? best_kind : 0xFFFFu;
+    return 0xFFFFu;
 }
 
 static void upload_cursor_source(uint8_t bank, uint16_t address,
@@ -825,6 +807,28 @@ static void sr_be3d_wrapper(void) {
     gen_80BE3D();
 }
 
+static void sr_bc8e_wrapper(void) {
+    if (mouse_gameplay_active()) {
+        uint8_t *w = bus_get_wram();
+        if (w) {
+            /* $80BC8E acquires a target and then, when the same target is
+             * scanned again, runs its lock-on cursor drag.  Scripted item
+             * targeting calls this routine directly (not only through
+             * $80BE3D), so preserve the mouse cursor around every call while
+             * keeping the acquired target words ($01F6/$01FA) for the game. */
+            uint16_t cx = wread16(w, 0x01F0);
+            uint16_t cy = wread16(w, 0x01F2);
+            if (s_move_bits) recomp_clock_pause();
+            gen_80BC8E();
+            if (s_move_bits) recomp_clock_resume();
+            wwrite16(w, 0x01F0, cx);
+            wwrite16(w, 0x01F2, cy);
+            return;
+        }
+    }
+    gen_80BC8E();
+}
+
 /* NMI cursor draw: reassert the mouse position just before $80C03B emits the
  * OAM cursor, so a one-frame target-lock correction can never make the visible
  * pointer jump even if the main-thread scan was interrupted at a frame edge. */
@@ -963,6 +967,7 @@ static void sr_gameplay_wrapper(void) {
 void sr_mouse_register(void) {
     func_table_register(0x80DFDEu, sr_gameplay_wrapper);
     func_table_register(0x80BE3Du, sr_be3d_wrapper);
+    func_table_register(0x80BC8Eu, sr_bc8e_wrapper);
     func_table_register(0x80DF35u, sr_df35_wrapper);
     func_table_register(0x80C03Bu, sr_c03b_wrapper);
     func_table_register(0x81AC79u, sr_81ac79_wrapper);
