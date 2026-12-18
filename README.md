@@ -251,7 +251,9 @@ created `extracted_data/` with its ROM bank files.
   in-game title/main menu, the keyboard Arrow keys always move the menu cursor
   and Enter (or keypad Enter) confirms as Start, regardless of custom key or
   gamepad bindings, as a fallback on top of them; this fallback is active only
-  on that title/main-menu screen.** While the
+  on that title/main-menu screen.** When an inventory item enters its
+  **Use on:** targeting state, the mouse hand cursor stays active and follows
+  the pointer; left click selects/confirms the target object. While the
   weapon cursor is active Jake stands still to aim and fire. The
   whole mouse-aiming layer can be enabled/disabled from **Options → Mouse Aim**
   (persisted as `mouse_aim=1/0` in `smk_config.ini`); when disabled the game

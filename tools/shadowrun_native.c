@@ -2,6 +2,8 @@
 #include <snesrecomp/snesrecomp.h>
 #include <snesrecomp/platform.h>
 #include <snesrecomp/func_table.h>
+#include <snesrecomp/bus.h>
+#include <snesrecomp/cpu_ops.h>
 #include "snes.h"
 #include <stdlib.h>
 
@@ -65,6 +67,111 @@ static bool sr_fast_ui_enabled(void) {
 
 static uint16_t sr_wram_rd16(const uint8_t *w, uint32_t off) {
     return (uint16_t)(w[off] | ((uint16_t)w[off + 1] << 8));
+}
+
+/* $81B19F is a small DMA-queue drain routine used by the game's text/OAM
+ * uploader.  It cannot be lifted directly because the original sets S to a
+ * private argument area at $1159.  Model the same queue here: $115A holds
+ * back-to-back 8-byte descriptors, each
+ *   size, VMAIN byte, source bank byte, source address, VRAM destination
+ * terminated by a zero size.  $1766 is the "queue has entries" flag and
+ * $1764 is the write cursor.
+ *
+ * Transfer the bytes directly to the PPU data port instead of leaving a DMA
+ * request for the next CPU cycle.  This keeps multiple queued descriptors in
+ * order and matches the work performed by the original routine. */
+static void sr_81b19f_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    if (!w || sr_wram_rd16(w, 0x1766) == 0) return;
+
+    uint32_t off = 0x115A;
+    for (int guard = 0; guard < 256; guard++) {
+        uint16_t size = sr_wram_rd16(w, off);
+        if (size == 0) break;
+        uint8_t vmain = w[off + 2];
+        uint8_t bank = w[off + 3];
+        uint16_t src = sr_wram_rd16(w, off + 4);
+        uint16_t dst = sr_wram_rd16(w, off + 6);
+
+        bus_write8(0, 0x2115, vmain);
+        bus_write8(0, 0x2116, (uint8_t)(dst & 0xFF));
+        bus_write8(0, 0x2117, (uint8_t)(dst >> 8));
+        for (uint16_t i = 0; i < size; i++) {
+            uint8_t byte = bus_read8(bank, (uint16_t)(src + i));
+            bus_write8(0, (i & 1) ? 0x2119 : 0x2118, byte);
+        }
+        off += 8;
+    }
+
+    w[0x1764] = 0;
+    w[0x1765] = 0;
+    w[0x1766] = 0;
+    w[0x1767] = 0;
+    bus_write8(0, 0x420B, 0);
+}
+
+/* The script/text renderer dispatches four tiny command handlers through the
+ * indirect jump table at $B32D.  Their targets are not reachable to the
+ * static call-graph lift, and the bank-$81 copies are not aliases the native
+ * table knows about.  Implement the four handlers directly; they only touch
+ * the text cursor/scroll state and return carry to tell the renderer whether
+ * to continue processing the string. */
+static void sr_81b33b_wrapper(void) {
+    op_xba();
+    op_asl_a16();
+    OP_SEC();
+    op_sbc_imm16(0x0400);
+    bus_write16(g_cpu.DB, 0x1362, CPU_A16());
+    OP_CLC();
+}
+
+static void sr_81b346_wrapper(void) {
+    OP_CLC();
+    op_lda_abs16(0x136C);
+    op_adc_imm16(0x0020);
+    op_and_imm16(0x03E0);
+    op_ora_imm16(0x0802);
+    bus_write16(g_cpu.DB, 0x136C, CPU_A16());
+
+    uint16_t line = (uint16_t)(bus_read16(g_cpu.DB, 0x1366) + 1);
+    bus_write16(g_cpu.DB, 0x1366, line);
+    cpu_update_nz16(line);
+    op_lda_abs16(0x1366);
+    uint16_t limit = bus_read16(g_cpu.DB, 0x1368);
+    /* CMP $1368: carry clear when A < limit, which skips the wrap block. */
+    uint16_t cmp = (uint16_t)(CPU_A16() - limit);
+    g_cpu.flag_C = CPU_A16() >= limit;
+    g_cpu.flag_Z = (cmp == 0);
+    g_cpu.flag_N = (cmp & 0x8000) != 0;
+    if (g_cpu.flag_C) {
+        op_lda_abs16(0x1368);
+        bus_write16(g_cpu.DB, 0x1366, CPU_A16());
+        OP_CLC();
+        op_lda_abs16(0x136A);
+        op_adc_imm16(0x0008);
+        bus_write16(g_cpu.DB, 0x136A, CPU_A16());
+    }
+    op_lda_imm16(0x0003);
+    bus_write16(g_cpu.DB, 0x1370, CPU_A16());
+    OP_SEC();
+}
+
+static void sr_81b379_wrapper(void) {
+    uint16_t ptr = bus_wram_read16(g_cpu.DP + 0x34);
+    op_lda_abs16(ptr);
+    op_inc_dp16(0x34);
+    op_and_imm16(0x00FF);
+    bus_write16(g_cpu.DB, 0x1370, CPU_A16());
+    OP_SEC();
+}
+
+static void sr_81b385_wrapper(void) {
+    uint16_t v = (uint16_t)(bus_read16(g_cpu.DB, 0x136C) - 1);
+    bus_write16(g_cpu.DB, 0x136C, v);
+    cpu_update_nz16(v);
+    op_lda_imm16(0x0001);
+    bus_write16(g_cpu.DB, 0x1370, CPU_A16());
+    OP_SEC();
 }
 
 static void sr_wram_wr16(uint8_t *w, uint32_t off, uint16_t v) {
@@ -179,6 +286,11 @@ void sr_native_register(void) {
     func_table_register(0x81F1EAu, gen_81F1EA);
     func_table_register(0x81D651u, gen_81D651);
     func_table_register(0x80960Bu, gen_80960B);
+    func_table_register(0x81B19Fu, sr_81b19f_wrapper);
+    func_table_register(0x81B33Bu, sr_81b33b_wrapper);
+    func_table_register(0x81B346u, sr_81b346_wrapper);
+    func_table_register(0x81B379u, sr_81b379_wrapper);
+    func_table_register(0x81B385u, sr_81b385_wrapper);
     if (gen_resume_register_all) gen_resume_register_all();
     if (vm_register_all) vm_register_all();
     if (vm_resume_register_all) vm_resume_register_all();

@@ -76,13 +76,26 @@ static bool cursor_mode_active(uint16_t mode) {
     return mode == 0xFFFFu || mode == 0xFFFEu || mode == 0xFFFDu;
 }
 
+/* Item use enters a scripted "Use on:" targeting state.  The game reuses the
+ * hand cursor ($01F4=$FFFF), but the field input script is suspended and
+ * $1DC3 is set while the script waits for a target.  Treat that as active
+ * targeting rather than as a dialogue/menu, so the host mouse can move the
+ * cursor and confirm the object. */
+static bool cursor_target_mode_active(const uint8_t *w) {
+    if (!w) return false;
+    return wread16(w, 0x01F4) == 0xFFFFu &&
+           wread16(w, 0x1DC3) == 0xFFFFu;
+}
+
 /* True when the field cursor/input layer should stay live.  The field input
  * script ($80DFDE) pauses during scripted actions such as weapon firing; keep
  * the aiming cursor alive through that pause.  In hand mode, however, a paused
- * field script means a menu/dialogue/context menu is up, so the cursor must not
- * keep the layer in field mode.  Pressing Start explicitly marks the status
- * menu even while aiming. */
-static bool field_layer_active(uint16_t cur_mode) {
+ * field script normally means a menu/dialogue/context menu is up, so the cursor
+ * must not keep the layer in field mode.  Pressing Start explicitly marks the
+ * status menu even while aiming.  Scripted item targeting is the exception:
+ * the game has deliberately entered "Use on:" mode and needs the cursor. */
+static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
+    if (cursor_target_mode_active(w)) return true;
     if (!s_have_gameplay_frame) return false;
     if ((s_frame - s_last_gameplay_frame) <= 4) return true;
     if (cur_mode != 0xFFFE && cur_mode != 0xFFFD) return false;
@@ -92,11 +105,12 @@ static bool field_layer_active(uint16_t cur_mode) {
 
 static bool mouse_gameplay_active(void) {
     if (!platform_mouse_input_enabled() || platform_is_headless()) return false;
-    if (!s_have_gameplay_frame) return false;
     uint8_t *w = bus_get_wram();
+    if (cursor_target_mode_active(w)) return true;
+    if (!s_have_gameplay_frame) return false;
     uint16_t mode = w ? wread16(w, 0x01F4) : 0;
     if (!cursor_mode_active(mode)) mode = 0;
-    return field_layer_active(mode);
+    return field_layer_active(mode, w);
 }
 
 static void wwrite16(uint8_t *w, uint32_t a, uint16_t v) {
@@ -412,7 +426,7 @@ void sr_input_override(uint16_t *mask) {
         else s_start_menu_seen = false;
     }
     bool gameplay = field_input_live || (wram && cur_mode != 0 &&
-                                         field_layer_active(cur_mode));
+                                         field_layer_active(cur_mode, wram));
     if (!gameplay && wram && cur_mode != 0) {
         /* Moving from field into a menu/dialogue: hide the stale mouse cursor
          * so the game's own menu rendering/input is clean.  Returning to field
@@ -470,7 +484,10 @@ void sr_input_override(uint16_t *mask) {
             cur_mode = 0xFFFF;
         }
         if (right_new) {
-            if (s_weapon_mode) {
+            if (cursor_target_mode_active(w)) {
+                /* B/Select are the target-cancel path; do not switch to the
+                 * weapon cursor while the game is waiting for an item target. */
+            } else if (s_weapon_mode) {
                 s_weapon_mode = false;
                 if (left_down) s_suppress_left = true;
                 /* If the D-pad is still held, let $80DE91 resume the run
@@ -490,10 +507,12 @@ void sr_input_override(uint16_t *mask) {
     /* Left click is the SNES A button (Select / Confirm / Fire).  In hand
      * cursor mode the game's hand/action-glove confirm is the B button, so
      * also send B there: that is what opens/uses the object under the mouse
-     * (A alone would only cancel the hand cursor). */
+     * (A alone would only cancel the hand cursor).  Scripted item targeting is
+     * different: "Use on:" confirms with A, while B cancels the target. */
     if (gameplay && left_down && !s_suppress_left) {
         *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
-        if (!s_weapon_mode && cur_mode == 0xFFFF) {
+        if (!s_weapon_mode && cur_mode == 0xFFFF &&
+            !cursor_target_mode_active(w)) {
             *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
         }
     }
