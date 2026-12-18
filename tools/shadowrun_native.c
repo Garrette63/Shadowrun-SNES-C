@@ -6,6 +6,7 @@
 #include <snesrecomp/cpu_ops.h>
 #include "snes.h"
 #include <stdlib.h>
+#include <string.h>
 
 extern Snes *snesrecomp_get_snes(void);
 
@@ -373,12 +374,39 @@ void sr_native_boot(void) {
 }
 
 /* Live-only action-menu helpers called by the patched generated code. */
+static bool s_action_talk_prompt;
+
 uint16_t sr_action_talk_r_hotkey(void) {
-    return platform_is_headless() ? 0x0000u : 0x0010u; /* SNES R */
+    if (platform_is_headless()) return 0x0000u;
+    s_action_talk_prompt = true;
+    return 0x0010u; /* SNES R */
 }
 
 uint16_t sr_action_r_actions_mask(void) {
     return platform_is_headless() ? 0x0610u : 0x0612u; /* include Talk ($0002) live */
+}
+
+bool sr_action_use_talk_branch(uint16_t accepted) {
+    /* Direct R on a talkable object must take the same dialog branch as
+     * choosing Talk from the B menu.  Keep headless runs on the original
+     * shortcut behaviour. */
+    return !platform_is_headless() && (accepted & 0x0002u) != 0;
+}
+
+void sr_action_menu_text_hook(void) {
+    if (platform_is_headless() || !s_action_talk_prompt) return;
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    /* The action-menu Talk row is the only decoded text that is exactly
+     * "Talk".  Door Open/Close bake the R glyph sequence (space + $08 $07
+     * $10 $11) into their text; append the same sequence here.  Consume the
+     * flag so dialogue response menus do not advertise an inactive R hotkey. */
+    if (w[0x21A0] != 'T' || w[0x21A1] != 'a' || w[0x21A2] != 'l' ||
+        w[0x21A3] != 'k' || w[0x21A4] != 0)
+        return;
+    static const uint8_t suffix[] = { 0x20, 0x08, 0x07, 0x10, 0x11, 0x00 };
+    memcpy(&w[0x21A4], suffix, sizeof(suffix));
+    s_action_talk_prompt = false;
 }
 
 /* Wide View OAM helpers called by the patched generated actor emitters. */

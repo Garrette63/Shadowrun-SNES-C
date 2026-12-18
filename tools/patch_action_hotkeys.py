@@ -1,33 +1,59 @@
 #!/usr/bin/env python3
-"""Give the glove-action Talk entry the same R-button shortcut as doors.
+"""Give the glove-action Talk entry the same R-button prompt/action as doors.
 
-The action-menu builder stores each row's hotkey at $1F9E; Talk (accepted
-action bit $0002) is built with hotkey 0, while Pick Up / Open / Close use
-$0010 (the SNES R shoulder button).  The direct glove-action path masks the
-accepted actions with $0610 before dispatching R, excluding Talk.
+The action-menu builder stores each row's hotkey at $1F9E; Talk is built with
+hotkey 0, while Pick Up / Open / Close use $0010 (SNES R).  Direct R on an NPC
+must also enter the game's Talk dialog branch.  The prompt is baked into the
+menu text, so the decoded Talk text gets the same R glyph bytes as Open/Close.
 
-These small single-purpose rewrites make both sites call runtime helpers in
-tools/shadowrun_native.c.  The helpers are live-only so scripted/headless
-parity remains byte-identical to the original game.
+Runtime helpers in tools/shadowrun_native.c keep scripted/headless parity on
+the original values.  This script is idempotent and is run by phase9_native.sh.
 """
 import sys
 from pathlib import Path
 
-PROTO = """
-/* ACTION_TALK_R_PATCHED */
-extern uint16_t sr_action_talk_r_hotkey(void);
-extern uint16_t sr_action_r_actions_mask(void);
-"""
+MARKER = "ACTION_TALK_R_PATCHED_V2"
+PROTOS = [
+    "extern uint16_t sr_action_talk_r_hotkey(void);",
+    "extern uint16_t sr_action_r_actions_mask(void);",
+    "extern bool sr_action_use_talk_branch(uint16_t accepted);",
+    "extern void sr_action_menu_text_hook(void);",
+]
 
 
-def sub_line(lines, marker, old, new):
-    hit = False
+def ensure_protos(lines):
     for i, line in enumerate(lines):
-        if marker in line and old in line:
-            lines[i] = line.replace(old, new)
-            hit = True
-    if not hit:
-        raise SystemExit(f"patch_action_hotkeys: missing {marker} / {old}")
+        if line.startswith("#include <snesrecomp/gen_ops.h>"):
+            if not any(MARKER in x for x in lines):
+                lines.insert(i + 1, f"\n/* {MARKER} */\n")
+            missing = [p for p in PROTOS if not any(p in x for x in lines)]
+            if missing:
+                lines[i + 1:i + 1] = [p + "\n" for p in missing]
+            return
+    raise SystemExit("patch_action_hotkeys: include block not found")
+
+
+def patch_line(lines, marker, old, new, already=None):
+    for i, line in enumerate(lines):
+        if marker not in line:
+            continue
+        if already and already in line:
+            return
+        if old not in line:
+            raise SystemExit(f"patch_action_hotkeys: missing {marker} / {old}")
+        lines[i] = line.replace(old, new)
+        return
+    raise SystemExit(f"patch_action_hotkeys: missing {marker}")
+
+
+def insert_after_line(lines, marker, text):
+    for i, line in enumerate(lines):
+        if marker in line:
+            if text.strip() in line or (i + 1 < len(lines) and text in lines[i + 1]):
+                return
+            lines.insert(i + 1, text)
+            return
+    raise SystemExit(f"patch_action_hotkeys: missing {marker}")
 
 
 def main():
@@ -35,27 +61,32 @@ def main():
         raise SystemExit("usage: patch_action_hotkeys.py game_gen_native.c")
     path = Path(sys.argv[1])
     text = path.read_text()
-    if "ACTION_TALK_R_PATCHED" in text:
+    if MARKER in text:
         return
     lines = text.splitlines(keepends=True)
+    ensure_protos(lines)
 
-    for i, line in enumerate(lines):
-        if line.startswith("#include <snesrecomp/gen_ops.h>"):
-            lines.insert(i + 1, PROTO)
-            break
-    else:
-        raise SystemExit("patch_action_hotkeys: include block not found")
+    # Action-menu row building: Talk hotkey $0000 -> live R hotkey ($0010).
+    patch_line(lines, "/* 99CF LDA */",
+               "uint16_t _v = 0x0000;",
+               "uint16_t _v = sr_action_talk_r_hotkey();",
+               already="sr_action_talk_r_hotkey")
 
-    # Action-menu row building: Talk row hotkey $0000 -> runtime R hotkey.
-    # Marker 99CF is the LDA #$0000 immediately before STA $1F9E,Y.
-    sub_line(lines, "/* 99CF LDA */",
-             "uint16_t _v = 0x0000;",
-             "uint16_t _v = sr_action_talk_r_hotkey();")
+    # Direct R glove action mask: include Talk ($0002) live.
+    patch_line(lines, "/* C011 AND */",
+               "g_cpu.C & 0x0610",
+               "g_cpu.C & sr_action_r_actions_mask()",
+               already="sr_action_r_actions_mask")
 
-    # Direct glove R-button action mask: $0610 -> runtime mask (includes Talk).
-    sub_line(lines, "/* C011 AND */",
-             "g_cpu.C & 0x0610",
-             "g_cpu.C & sr_action_r_actions_mask()")
+    # Direct R on a talkable target: take the same branch as menu-selected Talk.
+    patch_line(lines, "/* C010 TXA */",
+               "g_nz16(_v); }",
+               "g_nz16(_v); } if (sr_action_use_talk_branch(g_cpu.C)) goto L_BFF1;",
+               already="sr_action_use_talk_branch")
+
+    # Text decoding tail: append the R prompt glyph sequence for exact "Talk".
+    insert_after_line(lines, "/* FE81 STZ */",
+                      "    sr_action_menu_text_hook();\n")
 
     path.write_text("".join(lines))
 

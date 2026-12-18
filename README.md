@@ -240,7 +240,9 @@ created `extracted_data/` with its ROM bank files.
   B/Y/A/X keyboard slots are unbound by default (mouse and gamepad actions
   cover them). In a field action context menu, **R** (**E** / right shoulder)
   displays and activates the same shortcut as doors: Open/Close and Talk
-  (**Talk <R>**). Left click performs the A-button Select/Confirm/Fire action
+  (**Talk <R>**). Pressing R directly while targeting a talkable NPC also
+  starts Talk immediately. Left click performs the A-button
+  Select/Confirm/Fire action
   (and the hand/action-glove confirm when aimed at an interactable target);
   right click toggles between the hand/interact cursor and the weapon cursor.
   In field gameplay the mouse wheel quick-casts the currently selected magic,
