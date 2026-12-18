@@ -4,8 +4,9 @@ This project decompiles and reimplements the SNES game *Shadowrun (USA)* as a na
 port built on the vendored `snesrecomp` toolkit (`third_party/snesrecomp`).
 
 The ROM `Shadowrun (USA).sfc` is required locally and is not committed. The
-enhanced soundtrack and launcher artwork/theme are included under `enhanced/`
-(`enhanced/Soundtrack/`, `enhanced/Launcher Logo.png`, `enhanced/Launcher Theme`).
+enhanced soundtrack and launcher artwork/theme/icon are included under `enhanced/`
+(`enhanced/Soundtrack/`, `enhanced/Launcher Logo.png`, `enhanced/Launcher Theme`,
+`enhanced/Shadowrun Icon.png`, `enhanced/Shadowrun Icon.ico`).
 Start Game in the startup launcher is enabled only after Extract ROM Data has
 created `extracted_data/` with its ROM bank files.
 
@@ -44,6 +45,18 @@ created `extracted_data/` with its ROM bank files.
   ./build/srrun_native --rom "Shadowrun (USA).sfc" --frames 0 --native
   ```
 
+  **Desktop/Start Menu shortcuts with the Shadowrun icon:** on Linux run
+  `bash packaging/linux/install-desktop-shortcut.sh`; it creates a desktop
+  entry in `~/.local/share/applications/shadowrun-native.desktop` plus a
+  Desktop shortcut, both using `enhanced/Shadowrun Icon.png`. In a Linux
+  release package the same script is at the package root as
+  `install-desktop-shortcut.sh`. Windows release packages include
+  `enhanced/Shadowrun Icon.ico`, `launch-hidden.vbs`, and `create-shortcut.cmd`
+  (or run `powershell -NoProfile -ExecutionPolicy Bypass -File .\create-shortcut.ps1`)
+  to create Desktop and Start Menu shortcuts without leaving a console window
+  open. The game window also uses the icon when `enhanced/Shadowrun Icon.png`
+  is available.
+
   Save slots live in the per-user save directory instead of the game folder:
   on Linux `$XDG_DATA_HOME/shadowrun-native/saves` (default
   `~/.local/share/shadowrun-native/saves`; on Windows
@@ -66,6 +79,9 @@ created `extracted_data/` with its ROM bank files.
   The launcher uses the artwork in `enhanced/Launcher Logo.png` as its main
   header and streams `enhanced/Launcher Theme` as looping startup-launcher music;
   it stops when the game starts and does not play in the in-game pause menu.
+  Moving between launcher menu entries plays a short, quiet UI tick (also when
+  hovering/clicking menu entries); it follows **Options → SOUND VOL** and works
+  even when the launcher music is off.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
 
@@ -231,7 +247,11 @@ created `extracted_data/` with its ROM bank files.
   click confirms/selects the highlighted entry, and right click goes
   back/cancels (the game's SNES Select button); the same wheel scrolling works
   in the launcher/pause-menu pages,
-  where left click activates an entry and right click goes back. While the
+  where left click activates an entry and right click goes back. **In the
+  in-game title/main menu, the keyboard Arrow keys always move the menu cursor
+  and Enter (or keypad Enter) confirms as Start, regardless of custom key or
+  gamepad bindings, as a fallback on top of them; this fallback is active only
+  on that title/main-menu screen.** While the
   weapon cursor is active Jake stands still to aim and fire. The
   whole mouse-aiming layer can be enabled/disabled from **Options → Mouse Aim**
   (persisted as `mouse_aim=1/0` in `smk_config.ini`); when disabled the game

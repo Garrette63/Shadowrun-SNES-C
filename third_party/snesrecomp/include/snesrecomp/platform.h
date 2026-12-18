@@ -63,6 +63,11 @@ void platform_launcher_music_stop(void);
 void platform_launcher_music_set_enabled(bool enabled);
 bool platform_launcher_music_enabled(void);
 
+/* Short, quiet two-channel UI tick for launcher selection changes. Plays on
+ * its own SDL audio device so it stays immediate even when the launcher theme
+ * is off or queued audio is buffered. No-op in headless mode. */
+void platform_launcher_ui_move_sound(void);
+
 /* Shader folder discovery under the game directory's shaders/ directory.
  * `platform_shader_list` fills up to max entries with filenames: *.glsl and
  * *.frag files in shaders/, plus *.glslp presets under shaders/presets/.

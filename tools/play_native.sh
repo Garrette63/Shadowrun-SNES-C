@@ -5,6 +5,8 @@
 # Also accepts srrun options such as --load-slot N.
 # Keys (default): W/A/S/D=D-pad  Tab=Start  LeftCtrl=Select  Q=L  E=R
 # (B/Y/A/X keyboard slots are unbound by default; use mouse or a gamepad)
+# In the in-game title/main menu, Arrow keys + Enter always work as a fallback
+# in addition to the configured controls (only on that screen).
 # F5 = quick save (cycles quick slots 1-2-3), F9 = quick load (most recent).
 # Escape opens the pause menu (Resume / Save Game / Load Game / Options / Controls / About / Quit).
 # Speed tiers: F1 = 1X   F2 = 2X   F3 = 3X (Options also has clickable 1X/2X/3X buttons).

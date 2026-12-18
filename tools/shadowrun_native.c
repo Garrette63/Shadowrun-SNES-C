@@ -2,7 +2,26 @@
 #include <snesrecomp/snesrecomp.h>
 #include <snesrecomp/platform.h>
 #include <snesrecomp/func_table.h>
+#include "snes.h"
 #include <stdlib.h>
+
+extern Snes *snesrecomp_get_snes(void);
+
+/* In-game title/main menu fallback state.  The title front-end runs from the
+ * NMI renderer routine $81E66F every frame while its menu is up; $81F267 is
+ * dispatched by the boot flow immediately after the title routine returns
+ * (after New Game / Saved Game / etc.), so that clears the fallback before the
+ * next frame's input update.  A short frame window also prevents any stale
+ * flag after loading a non-title state. */
+static bool s_title_fallback_seen = false;
+static uint32_t s_title_fallback_frame = 0;
+
+bool sr_title_menu_fallback_active(void) {
+    if (!s_title_fallback_seen) return false;
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return false;
+    return (uint32_t)(sn->frames - s_title_fallback_frame) <= 2u;
+}
 
 extern void gen_00E34C(void);
 extern void gen_00C0E2(void);
@@ -62,6 +81,15 @@ static void sr_vram_copy_from_wram(uint16_t vram_addr, const uint8_t *src,
 }
 
 bool sr_native_ui_fast_call(uint32_t snes_addr) {
+    /* Track the in-game title/main menu so live Arrow keys + Enter always work
+     * there as a fallback (see sr_input_override in shadowrun_mouse.c). */
+    if (snes_addr == 0x81E66Fu) {
+        Snes *sn = snesrecomp_get_snes();
+        s_title_fallback_seen = true;
+        if (sn) s_title_fallback_frame = sn->frames;
+    } else if (snes_addr == 0x81F267u) {
+        s_title_fallback_seen = false;
+    }
     if (snes_addr == 0x81B05Du) {
         /* $81B05D latches the frame counter and returns on the next NMI.
          * The status-screen reveal loop at $80E43A calls it once per window

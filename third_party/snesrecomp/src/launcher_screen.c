@@ -607,6 +607,7 @@ static void shader_menu_move(Launcher *L, int delta) {
     int s = L->shader_sel + delta;
     if (s < 0) s = total - 1;
     if (s >= total) s = 0;
+    if (s != L->shader_sel) platform_launcher_ui_move_sound();
     L->shader_sel = s;
     shader_menu_fix_scroll(L);
 }
@@ -1595,6 +1596,7 @@ static void activate(Launcher *L) {
 static void move_selection(Launcher *L, int delta) {
     if (L->page == LP_MAIN) {
         int n = main_item_count(L);
+        int old = L->main_sel;
         int s = L->main_sel;
         for (int step = 0; step < n; step++) {
             s += delta;
@@ -1605,6 +1607,7 @@ static void move_selection(Launcher *L, int delta) {
                 break;
             }
         }
+        if (L->main_sel != old) platform_launcher_ui_move_sound();
         L->notice[0] = '\0';
     } else if (L->page == LP_OPTIONS) {
         int count = options_visible_count(L);
@@ -1613,27 +1616,35 @@ static void move_selection(Launcher *L, int delta) {
         int s = cur + delta;
         if (s < 0) s = count - 1;
         if (s >= count) s = 0;
+        int old = L->opt_sel;
         L->opt_sel = (int)option_row_at(L, s);
+        if (L->opt_sel != old) platform_launcher_ui_move_sound();
     } else if (L->page == LP_SAVE || L->page == LP_LOAD) {
         int lo = (L->page == LP_SAVE) ? SNESRECOMP_QUICKSAVE_SLOTS : 0;
         if (L->slot_sel < lo || L->slot_sel >= SNESRECOMP_TOTAL_SAVESTATE_SLOTS)
             L->slot_sel = lo;
+        int old = L->slot_sel;
         int s = L->slot_sel + delta;
         if (s < lo) s = SNESRECOMP_TOTAL_SAVESTATE_SLOTS - 1;
         if (s >= SNESRECOMP_TOTAL_SAVESTATE_SLOTS) s = lo;
         L->slot_sel = s;
+        if (L->slot_sel != old) platform_launcher_ui_move_sound();
         L->notice[0] = '\0';
     } else if (L->page == LP_EXTRACT) {
         if (L->file_count > 0) {
+            int old = L->file_sel;
             int s = L->file_sel + delta;
             if (s < 0) s = L->file_count - 1;
             if (s >= L->file_count) s = 0;
             L->file_sel = s;
+            if (L->file_sel != old) platform_launcher_ui_move_sound();
             browser_fix_scroll(L);
             L->notice[0] = '\0';
         }
     } else if (L->page == LP_CONTROLS) {
+        int old = L->bind_sel_row;
         L->bind_sel_row = (L->bind_sel_row + delta + BIND_BTN_COUNT) % BIND_BTN_COUNT;
+        if (L->bind_sel_row != old) platform_launcher_ui_move_sound();
     }
 }
 
@@ -1746,20 +1757,29 @@ static void handle_key(Launcher *L, SDL_Keycode sym) {
 static void hit_select(Launcher *L, const Hit *hit) {
     switch (hit->kind) {
         case HIT_MAIN:
-            if (!main_item_disabled(L, hit->id))
+            if (!main_item_disabled(L, hit->id) && L->main_sel != hit->id) {
                 L->main_sel = hit->id;
+                platform_launcher_ui_move_sound();
+            }
             break;
         case HIT_OPTION:
-            L->opt_sel = hit->id;
+            if (L->opt_sel != hit->id) {
+                L->opt_sel = hit->id;
+                platform_launcher_ui_move_sound();
+            }
             break;
         case HIT_SPEED_TIER:
-            L->opt_sel = OPT_SPEED;
+            if (L->opt_sel != OPT_SPEED) {
+                L->opt_sel = OPT_SPEED;
+                platform_launcher_ui_move_sound();
+            }
             break;
         case HIT_FILE:
             if (L->page == LP_EXTRACT && hit->id >= 0 &&
                 hit->id < L->file_count && L->file_sel != hit->id) {
                 L->file_sel = hit->id;
                 L->notice[0] = '\0';
+                platform_launcher_ui_move_sound();
             }
             break;
         case HIT_SLOT:
@@ -1770,13 +1790,18 @@ static void hit_select(Launcher *L, const Hit *hit) {
                 L->slot_sel != hit->id) {
                 L->slot_sel = hit->id;
                 L->notice[0] = '\0';
+                platform_launcher_ui_move_sound();
             }
             break;
         case HIT_BIND:
             if (L->page == LP_CONTROLS && hit->id >= 0 &&
                 hit->id < BIND_BTN_COUNT * 2) {
-                L->bind_sel_row = hit->id / 2;
-                L->bind_sel_col = hit->id % 2;
+                int row = hit->id / 2;
+                int col = hit->id % 2;
+                if (L->bind_sel_row != row || L->bind_sel_col != col)
+                    platform_launcher_ui_move_sound();
+                L->bind_sel_row = row;
+                L->bind_sel_col = col;
             }
             break;
         case HIT_CONFIRM_CANCEL:
@@ -1784,20 +1809,31 @@ static void hit_select(Launcher *L, const Hit *hit) {
         case HIT_MUSIC_TOGGLE:
             break;
         case HIT_SHARPEN_SLIDER:
-            if (L->page == LP_OPTIONS && L->sharpen)
+            if (L->page == LP_OPTIONS && L->sharpen) {
+                if (L->opt_sel != OPT_SHARPEN_LEVEL)
+                    platform_launcher_ui_move_sound();
                 L->opt_sel = OPT_SHARPEN_LEVEL;
+            }
             break;
         case HIT_MUSIC_SLIDER:
-            if (L->page == LP_OPTIONS)
+            if (L->page == LP_OPTIONS) {
+                if (L->opt_sel != OPT_MUSIC_VOLUME)
+                    platform_launcher_ui_move_sound();
                 L->opt_sel = OPT_MUSIC_VOLUME;
+            }
             break;
         case HIT_SOUND_SLIDER:
-            if (L->page == LP_OPTIONS)
+            if (L->page == LP_OPTIONS) {
+                if (L->opt_sel != OPT_SOUND_VOLUME)
+                    platform_launcher_ui_move_sound();
                 L->opt_sel = OPT_SOUND_VOLUME;
+            }
             break;
         case HIT_SHADER_ITEM:
             if (L->page == LP_OPTIONS && L->shader_menu_open &&
                 hit->id >= 0 && hit->id <= L->shader_count) {
+                if (L->shader_sel != hit->id)
+                    platform_launcher_ui_move_sound();
                 shader_set_selection(L, hit->id);
                 shader_menu_fix_scroll(L);
             }

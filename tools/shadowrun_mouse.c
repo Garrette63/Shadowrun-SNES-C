@@ -375,6 +375,21 @@ void sr_input_override(uint16_t *mask) {
         return;
     }
 
+    /* In-game title/main menu fallback: Arrow keys always drive the cursor and
+     * Enter (or keypad Enter) confirms as Start, regardless of the configured
+     * keyboard/gamepad bindings.  This is ORed on top of the normal bindings
+     * and only takes effect while the game's title front-end is active. */
+    extern bool sr_title_menu_fallback_active(void);
+    if (sr_title_menu_fallback_active()) {
+        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        if (keys[SDL_SCANCODE_UP])    *mask |= (uint16_t)(1u << SNES_BTN_IDX_UP);
+        if (keys[SDL_SCANCODE_DOWN])  *mask |= (uint16_t)(1u << SNES_BTN_IDX_DOWN);
+        if (keys[SDL_SCANCODE_LEFT])  *mask |= (uint16_t)(1u << SNES_BTN_IDX_LEFT);
+        if (keys[SDL_SCANCODE_RIGHT]) *mask |= (uint16_t)(1u << SNES_BTN_IDX_RIGHT);
+        if (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER])
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_START);
+    }
+
     uint32_t mouse_buttons = SDL_GetMouseState(NULL, NULL);
     bool left_down  = (mouse_buttons & SDL_BUTTON_LMASK) != 0;
     bool left_new   = platform_mouse_left_take() > 0;

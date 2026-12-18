@@ -16,12 +16,14 @@
 #include <limits.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include "stb_image_write.h"
+#include "stb_image.h"
 #include "dr_mp3.h"
 #include "launcher_font.h"
 
@@ -42,6 +44,8 @@ static SDL_Window   *s_window   = NULL;
 static SDL_Renderer *s_renderer = NULL;
 static SDL_Texture  *s_texture  = NULL;
 static SDL_AudioDeviceID s_audio_dev = 0;
+/* Dedicated tiny device for launcher navigation ticks (opened lazily). */
+static SDL_AudioDeviceID s_ui_audio_dev = 0;
 extern Snes *snesrecomp_get_snes(void);
 static uint64_t      s_frame_start = 0;
 static int           s_cur_scale  = 6;   /* tracks live window-scale changes */
@@ -361,6 +365,52 @@ void platform_launcher_music_set_enabled(bool enabled) {
 
 bool platform_launcher_music_enabled(void) {
     return s_launcher_music_active && s_launcher_music_enabled;
+}
+
+void platform_launcher_ui_move_sound(void) {
+    if (platform_is_headless()) return;
+    int volume = effective_sound_volume();
+    if (volume <= 0) return;
+    Uint32 now = SDL_GetTicks();
+    static Uint32 last_tick;
+    static bool have_tick;
+    /* Keyboard repeats / fast mouse sweeps should not turn into a buzz. */
+    if (have_tick && (Uint32)(now - last_tick) < 22u) return;
+    have_tick = true;
+    last_tick = now;
+    if (s_ui_audio_dev == 0) {
+        SDL_AudioSpec want;
+        SDL_zero(want);
+        want.freq = 32040;
+        want.format = AUDIO_S16;
+        want.channels = 2;
+        want.samples = 256;
+        want.callback = NULL;
+        s_ui_audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+        if (s_ui_audio_dev == 0) return;
+    }
+    /* Soft 22 ms sine tick: quick attack, fast exponential decay, pitch
+     * slightly above a menu click so it reads as a small UI confirmation. */
+    enum { UI_SOUND_FRAMES = 705 }; /* ~22 ms at 32040 Hz */
+    int16_t pcm[UI_SOUND_FRAMES * 2];
+    const float rate = 32040.0f;
+    const float two_pi = 6.28318530718f;
+    float amp = 1500.0f * (float)volume / 100.0f;
+    for (int i = 0; i < UI_SOUND_FRAMES; i++) {
+        float t = (float)i / rate;
+        float attack = t < 0.0015f ? t / 0.0015f : 1.0f;
+        float env = attack * expf(-t / 0.0060f);
+        int remaining = UI_SOUND_FRAMES - i;
+        if (remaining < 96) env *= (float)remaining / 96.0f;
+        float s = sinf(two_pi * 740.0f * t) +
+                  0.16f * sinf(two_pi * 1480.0f * t);
+        int16_t v = (int16_t)(s * env * amp);
+        pcm[i * 2] = v;
+        pcm[i * 2 + 1] = v;
+    }
+    SDL_ClearQueuedAudio(s_ui_audio_dev);
+    SDL_QueueAudio(s_ui_audio_dev, pcm, (Uint32)sizeof(pcm));
+    SDL_PauseAudioDevice(s_ui_audio_dev, 0);
 }
 
 void platform_launcher_music_pump(void) {
@@ -1766,6 +1816,24 @@ bool platform_init(const char *window_title, int scale) {
         SDL_Quit();
         return false;
     }
+    /* Use the packaged Shadowrun icon for the taskbar/window when available. */
+    {
+        char icon_path[1024];
+        if (platform_asset_path("enhanced/Shadowrun Icon.png", icon_path,
+                                sizeof(icon_path))) {
+            int iw = 0, ih = 0, ich = 0;
+            unsigned char *pixels = stbi_load(icon_path, &iw, &ih, &ich, 4);
+            if (pixels) {
+                SDL_Surface *icon = SDL_CreateRGBSurfaceWithFormatFrom(
+                    pixels, iw, ih, 32, iw * 4, SDL_PIXELFORMAT_RGBA32);
+                if (icon) {
+                    SDL_SetWindowIcon(s_window, icon);
+                    SDL_FreeSurface(icon);
+                }
+                stbi_image_free(pixels);
+            }
+        }
+    }
     SDL_StopTextInput();
 
     /* Prefer SDL's OpenGL renderer so the optional GLSL shader path is
@@ -2457,6 +2525,10 @@ void platform_shutdown(void) {
 
     platform_launcher_music_stop();
     enhanced_music_stop();
+    if (s_ui_audio_dev > 0) {
+        SDL_CloseAudioDevice(s_ui_audio_dev);
+        s_ui_audio_dev = 0;
+    }
     if (s_audio_dev > 0) {
         SDL_CloseAudioDevice(s_audio_dev);
         s_audio_dev = 0;
