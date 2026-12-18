@@ -1,0 +1,56 @@
+diff --git a/bsnes/sfc/interface/interface.cpp b/bsnes/sfc/interface/interface.cpp
+index 51d3b9b..8917bd6 100644
+--- a/bsnes/sfc/interface/interface.cpp
++++ b/bsnes/sfc/interface/interface.cpp
+@@ -341,4 +341,11 @@ auto Interface::setRunAhead(bool runAhead) -> void {
+   system.runAhead = runAhead;
+ }
+ 
++// Local modification for the Shadowrun decomp project: raw state pointers for the
++// headless audit harness (exported through link.T as sr_*).
++extern "C" void* sr_wram_data() { return cpu.wram; }
++extern "C" unsigned sr_wram_size() { return sizeof(cpu.wram); }
++extern "C" void* sr_sram_data() { return cartridge.ram.data(); }
++extern "C" unsigned sr_sram_size() { return cartridge.ram.size(); }
++
+ }
+diff --git a/bsnes/target-libretro/libretro.cpp b/bsnes/target-libretro/libretro.cpp
+index 8010816..69fb540 100644
+--- a/bsnes/target-libretro/libretro.cpp
++++ b/bsnes/target-libretro/libretro.cpp
+@@ -783,14 +783,23 @@ RETRO_API unsigned retro_get_region()
+ 	return program->superFamicom.region == "NTSC" ? RETRO_REGION_NTSC : RETRO_REGION_PAL;
+ }
+ 
+-// Currently, there is no safe/sensible way to use the memory interface without severe hackery.
+-// Rely on higan to load and save SRAM until there is really compelling reason not to.
++// Local modification for the Shadowrun decomp project: expose WRAM/SRAM so the
++// headless audit harness can hash and compare game state between cores.
++extern "C" void* sr_wram_data();
++extern "C" unsigned sr_wram_size();
++extern "C" void* sr_sram_data();
++extern "C" unsigned sr_sram_size();
++
+ RETRO_API void *retro_get_memory_data(unsigned id)
+ {
++	if(id == RETRO_MEMORY_SYSTEM_RAM) return sr_wram_data();
++	if(id == RETRO_MEMORY_SAVE_RAM) return sr_sram_data();
+ 	return nullptr;
+ }
+ 
+ RETRO_API size_t retro_get_memory_size(unsigned id)
+ {
++	if(id == RETRO_MEMORY_SYSTEM_RAM) return sr_wram_size();
++	if(id == RETRO_MEMORY_SAVE_RAM) return sr_sram_size();
+ 	return 0;
+ }
+diff --git a/bsnes/target-libretro/link.T b/bsnes/target-libretro/link.T
+index 9e82b5d..9a7549d 100644
+--- a/bsnes/target-libretro/link.T
++++ b/bsnes/target-libretro/link.T
+@@ -1,4 +1,4 @@
+ {
+-   global: retro_*;
++   global: retro_*; sr_*;
+    local: *;
+ };

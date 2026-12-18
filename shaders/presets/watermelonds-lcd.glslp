@@ -1,0 +1,6 @@
+# WatermelonDS built-in video filter: lcd (from ShaderProgramSource.kt)
+shaders = 1
+shader0 = ../watermelonds/watermelonds-lcd.glsl
+filter_linear0 = false
+scale_type0 = viewport
+scale0 = 1.0

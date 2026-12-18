@@ -1,0 +1,176 @@
+{
+  "rom_size": 1048576,
+  "executed_starts": 9052,
+  "decoded_instructions": 15200,
+  "trace_instructions": 9052,
+  "static_instructions": 6148,
+  "code_bytes": 34834,
+  "data_bytes": 1013742,
+  "conflicts": [],
+  "trace_flag_variation_count": 42,
+  "trace_flag_variation_addresses": [
+    "0x37bc",
+    "0x40d9",
+    "0x40da",
+    "0x40dc",
+    "0x40de",
+    "0x40e0",
+    "0x40e1",
+    "0x40e2",
+    "0x410b",
+    "0x725a",
+    "0x725b",
+    "0x7261",
+    "0x7c00",
+    "0xd992",
+    "0xd993",
+    "0xd994",
+    "0xe5e4",
+    "0xe5e5",
+    "0xe644",
+    "0xe744",
+    "0xe748",
+    "0xeb4a",
+    "0xeb4b",
+    "0xeb57",
+    "0xed4c",
+    "0xed4d",
+    "0xed4f",
+    "0xed76",
+    "0xee7c",
+    "0xee7d",
+    "0xee7f",
+    "0xee81",
+    "0xee8a",
+    "0xee8e",
+    "0xee92",
+    "0xee94",
+    "0xee95",
+    "0xefc8",
+    "0xefc9",
+    "0xefe4",
+    "0xf178",
+    "0xf1c7"
+  ],
+  "trace_flag_length_conflict_count": 0,
+  "trace_flag_length_conflict_addresses": [],
+  "propagation_conflict_count": 33,
+  "propagation_length_conflict_count": 0,
+  "propagation_length_conflicts": [],
+  "propagation_conflicts_non_length": 33,
+  "bank_stats": {
+    "0": {
+      "instructions": 6503,
+      "trace": 3548,
+      "static": 2955,
+      "code_bytes": 14618,
+      "data_bytes": 18150
+    },
+    "1": {
+      "instructions": 8697,
+      "trace": 5504,
+      "static": 3193,
+      "code_bytes": 20216,
+      "data_bytes": 12552
+    }
+  },
+  "vectors": {
+    "reset": {
+      "value": "0xe34c",
+      "canonical": "0x80e34c",
+      "desc": "reset vector",
+      "executed": true
+    },
+    "irq_native": {
+      "value": "0xc0e2",
+      "canonical": "0x80c0e2",
+      "desc": "IRQ native vector",
+      "executed": true
+    },
+    "nmi_native": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "NMI native vector",
+      "executed": false
+    },
+    "nmi_emu": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "NMI emulation vector",
+      "executed": false
+    },
+    "irqbrk_emu": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "IRQ/BRK emulation vector",
+      "executed": false
+    },
+    "abort_native": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "ABORT native vector",
+      "executed": false
+    },
+    "cop_native": {
+      "value": "0xffff",
+      "canonical": "0x80ffff",
+      "desc": "COP native vector",
+      "executed": false
+    },
+    "brk_native": {
+      "value": "0xffff",
+      "canonical": "0x80ffff",
+      "desc": "BRK native vector",
+      "executed": false
+    },
+    "unused_ffEE": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "unused vector",
+      "executed": false
+    },
+    "unused_ffF0": {
+      "value": "0xffff",
+      "canonical": "0x80ffff",
+      "desc": "unused vector",
+      "executed": false
+    },
+    "unused_ffF2": {
+      "value": "0xffff",
+      "canonical": "0x80ffff",
+      "desc": "unused vector",
+      "executed": false
+    },
+    "unused_ffEC": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "unused vector",
+      "executed": false
+    },
+    "unused_ffE8": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "unused vector",
+      "executed": false
+    },
+    "cop_emu": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "COP emulation vector",
+      "executed": false
+    },
+    "brk_emu": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "BRK emulation vector",
+      "executed": false
+    },
+    "abort_emu": {
+      "value": "0xf27d",
+      "canonical": "0x80f27d",
+      "desc": "ABORT emulation vector",
+      "executed": false
+    }
+  },
+  "target_label_count": 2355
+}

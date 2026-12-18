@@ -1,0 +1,14 @@
+# Entry-state overrides for routines added by static call-graph closure.
+#
+# The closure tools append newly discovered targets with the default entry state
+# P=00 (16-bit A and X). That is wrong for routines reached through a width
+# change inside the caller, and lifting them under the wrong M/X width corrupts
+# their instruction decoding.
+#
+# Format: <24-bit address> <entry P as hex> <JSR|JSL> [# comment]
+# Existing entries for the same address are replaced.
+
+# $80908C is called only from $809123 after "SEP #$20" (8-bit accumulator) and
+# operates on a 16-bit index. Lifting it with P=00 decodes CMP #$FF / CMP $1D as
+# 16-bit immediates and breaks script/dialogue text decoding.
+80908C 20 JSR

@@ -1,0 +1,38 @@
+# Boot -> New Game -> morgue intro dialogue -> status menu -> second room (LakeSnes frame timing).
+1500 START     # skip intro text crawl
+1502 -
+1950 START     # skip city intro -> title screen
+1952 -
+2300 DOWN
+2310 UP        # cursor: saved game -> new game
+2400 START     # select New Game
+2402 -
+3000 START     # first morgue dialogue box
+3002 -
+3120 A
+3122 -
+3200 START
+3202 -
+3300 RIGHT
+3400 RIGHT
+3500 UP
+3600 A
+3602 -
+3700 START
+3702 -
+4200 START     # open status/menu screen
+4202 -
+4280 START
+4282 -
+4360 START
+4362 -
+4440 START     # close menu
+4442 -
+4500 UP
+4700 RIGHT
+4800 UP
+5000 LEFT
+5100 UP
+5300 LEFT
+5500 DOWN
+5700 RIGHT

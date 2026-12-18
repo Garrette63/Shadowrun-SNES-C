@@ -1,0 +1,105 @@
+diff --git a/snes/cpu.c b/snes/cpu.c
+index 05018e0..c557096 100644
+--- a/snes/cpu.c
++++ b/snes/cpu.c
+@@ -8,6 +8,10 @@
+ #include "cpu.h"
+ #include "statehandler.h"
+ 
++// Local modification for the Shadowrun decomp project: optional trace hook.
++// Called once per instruction/interrupt dispatch, before the opcode is fetched.
++void (*cpu_trace_hook)(Cpu* cpu) = NULL;
++
+ static uint8_t cpu_read(Cpu* cpu, uint32_t adr);
+ static void cpu_write(Cpu* cpu, uint32_t adr, uint8_t val);
+ static void cpu_idle(Cpu* cpu);
+@@ -116,6 +120,7 @@ void cpu_runOpcode(Cpu* cpu) {
+     }
+   }
+   // not stopped or waiting, execute a opcode or go to interrupt
++  if(cpu_trace_hook != NULL) cpu_trace_hook(cpu);
+   if(cpu->intWanted) {
+     cpu_read(cpu, (cpu->k << 16) | cpu->pc);
+     cpu_doInterrupt(cpu);
+diff --git a/snes/dsp.c b/snes/dsp.c
+index df347a7..a77c519 100644
+--- a/snes/dsp.c
++++ b/snes/dsp.c
+@@ -186,6 +186,11 @@ void dsp_handleState(Dsp* dsp, StateHandler* sh) {
+     );
+   }
+   sh_handleByteArray(sh, dsp->ram, 0x80);
++  // Local modification for the Shadowrun decomp project: include the output resampling
++  // ring buffer/boundary state so state-restored audio matches a continuous run exactly.
++  sh_handleWords(sh, &dsp->sampleOffset, NULL);
++  sh_handleInts(sh, &dsp->sampleCount, &dsp->lastFrameBoundary, NULL);
++  sh_handleWordArray(sh, (uint16_t*) dsp->sampleBuffer, 0x800 * 2);
+ }
+ 
+ void dsp_cycle(Dsp* dsp) {
+diff --git a/snes/snes.c b/snes/snes.c
+index 7af76fe..d43d8b0 100644
+--- a/snes/snes.c
++++ b/snes/snes.c
+@@ -499,7 +499,12 @@ static uint8_t snes_rread(Snes* snes, uint32_t adr) {
+   return cart_read(snes->cart, bank, adr);
+ }
+ 
++// Local modification for the Shadowrun decomp project: optional bus-write hook.
++// Called for every CPU write before it takes effect (adr is the full 24-bit address).
++void (*snes_write_hook)(Snes* snes, uint32_t adr, uint8_t val) = NULL;
++
+ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
++  if(snes_write_hook != NULL) snes_write_hook(snes, adr, val);
+   snes->openBus = val;
+   uint8_t bank = adr >> 16;
+   adr &= 0xffff;
+@@ -555,6 +560,13 @@ static void free_accesstime() {
+   free(access_time);
+ }
+ 
++// Local modification for the Shadowrun decomp project: rebuild the global access_time
++// table after loading a state (it is derived from snes->fastMem / palTiming and is not
++// stored in LakeSnes save states).
++void snes_rebuildAccessTime(Snes* snes) {
++  build_accesstime(snes, false);
++}
++
+ uint8_t snes_read(Snes* snes, uint32_t adr) {
+   uint8_t val = snes_rread(snes, adr);
+   snes->openBus = val;
+diff --git a/snes/snes.h b/snes/snes.h
+index ee981a8..a83dd9a 100644
+--- a/snes/snes.h
++++ b/snes/snes.h
+@@ -92,5 +92,7 @@ int snes_saveBattery(Snes* snes, uint8_t* data);
+ bool snes_loadBattery(Snes* snes, uint8_t* data, int size);
+ int snes_saveState(Snes* snes, uint8_t* data);
+ bool snes_loadState(Snes* snes, uint8_t* data, int size);
++// Local modification for the Shadowrun decomp project:
++void snes_rebuildAccessTime(Snes* snes);
+ 
+ #endif
+diff --git a/snes/spc.c b/snes/spc.c
+index b20c952..ca3e8f1 100644
+--- a/snes/spc.c
++++ b/snes/spc.c
+@@ -77,6 +77,10 @@ void spc_handleState(Spc* spc, StateHandler* sh) {
+ // Certain select opcodes as well as all 2-cycle (1 fetch, 1 exec_insn) run
+ // in single-cycle mode.   -dink sept 15, 2023
+ 
++// Local modification for the Shadowrun decomp project: optional SPC trace hook.
++// Called once per instruction dispatch, before the opcode is fetched (step 0 only).
++void (*spc_trace_hook)(Spc* spc) = NULL;
++
+ void spc_runOpcode(Spc* spc) {
+   if(spc->resetWanted) {
+     // based on 6502, brk without writes
+@@ -96,6 +100,7 @@ void spc_runOpcode(Spc* spc) {
+     return;
+   }
+   if (spc->step == 0) {
++    if(spc_trace_hook != NULL) spc_trace_hook(spc);
+     spc->bstep = 0;
+     spc->opcode = spc_readOpcode(spc);
+     spc->step = 1;

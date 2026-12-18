@@ -1,0 +1,243 @@
+/* Shadowrun-native reset/NMI glue for the CPU-free frame driver. */
+#include <snesrecomp/snesrecomp.h>
+#include <snesrecomp/platform.h>
+#include <snesrecomp/func_table.h>
+#include <stdlib.h>
+
+extern void gen_00E34C(void);
+extern void gen_00C0E2(void);
+extern void gen_80A0B6(void);
+extern void gen_80A0DF(void);
+extern void gen_80A0EB(void);
+extern void gen_80A113(void);
+extern void gen_81E77D(void);
+extern void gen_81F1EA(void);
+extern void gen_81D651(void);
+extern void gen_80960B(void);
+
+/* ------------------------------------------------------------------------
+ * Fast UI/VRAM uploads.
+ *
+ * The game's menu/text renderer fills VRAM through the NMI handler's
+ * $81A99D transfer queue: main-thread code sets one of the WRAM flags
+ * $0212/$0214/$0216/$0218 and then spins in one of the tiny wait routines
+ * $81AC6B/79/7F/85 until VBlank NMI services it.  Opening the character /
+ * status screen issues dozens of these transfers and reveal steps, so the
+ * unmodified game takes about 1.5-1.7 seconds to bring the screen up.
+ *
+ * In live play we perform those same transfers directly from the wait-routine
+ * dispatch in func_table.c, allowing the main thread to continue in the same
+ * frame.  The uploader is intentionally bypassed in headless/scripted
+ * verification runs so deterministic frame baselines stay unchanged
+ * (SMK_FAST_UI=1/0 forces it for testing).
+ * --------------------------------------------------------------------- */
+
+static bool sr_fast_ui_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *ev = getenv("SMK_FAST_UI");
+        if (ev && *ev) mode = atoi(ev) != 0;
+        else mode = !platform_is_headless() &&
+                    !getenv("SNESRECOMP_PAD_SCRIPT") &&
+                    !getenv("SMK_SCRIPT");
+    }
+    return mode != 0;
+}
+
+static uint16_t sr_wram_rd16(const uint8_t *w, uint32_t off) {
+    return (uint16_t)(w[off] | ((uint16_t)w[off + 1] << 8));
+}
+
+static void sr_wram_wr16(uint8_t *w, uint32_t off, uint16_t v) {
+    w[off] = (uint8_t)(v & 0xff);
+    w[off + 1] = (uint8_t)(v >> 8);
+}
+
+static void sr_vram_copy_from_wram(uint16_t vram_addr, const uint8_t *src,
+                                   int bytes) {
+    for (int i = 0; i + 1 < bytes; i += 2) {
+        uint16_t word = (uint16_t)(src[i] | ((uint16_t)src[i + 1] << 8));
+        snesrecomp_write_vram((uint16_t)(vram_addr + i / 2), word);
+    }
+}
+
+bool sr_native_ui_fast_call(uint32_t snes_addr) {
+    if (snes_addr == 0x81B05Du) {
+        /* $81B05D latches the frame counter and returns on the next NMI.
+         * The status-screen reveal loop at $80E43A calls it once per window
+         * step; the scripted-dialogue setup at $80940C pauses 61 frames after
+         * the portrait fade-in before showing its choice list. Skipping those
+         * waits completes the reveal/dialogue setup immediately in live play.
+         * Do not skip ordinary gameplay frame waits. */
+        if (!sr_fast_ui_enabled()) return false;
+        uint32_t ret = recomp_native_current_return_pc();
+        return ret == 0x80E43Eu || ret == 0x809410u;
+    }
+    switch (snes_addr) {
+        case 0x81AC6Bu:
+        case 0x81AC79u:
+        case 0x81AC7Fu:
+        case 0x81AC85u:
+            break;
+        default:
+            return false;
+    }
+    if (!sr_fast_ui_enabled()) return false;
+    uint8_t *w = bus_get_wram();
+    if (!w) return false;
+
+    /* Mirror $81A99D's service order.  Repeat while a large $0212 tilemap
+     * fill still has >0x1400 bytes left to transfer. */
+    for (int guard = 0; guard < 128; guard++) {
+        bool did = false;
+
+        if (sr_wram_rd16(w, 0x0212) != 0) {
+            did = true;
+            uint16_t remain = sr_wram_rd16(w, 0x0228);
+            uint16_t chunk = remain > 0x1400 ? 0x1400 : remain;
+            if (remain > 0x1400) sr_wram_wr16(w, 0x0228, remain - 0x1400);
+            else sr_wram_wr16(w, 0x0212, 0);
+            uint16_t dst = sr_wram_rd16(w, 0x0226);
+            for (uint16_t i = 0; i < (uint16_t)(chunk / 2); i++)
+                snesrecomp_write_vram((uint16_t)(dst + i), 0xFFFF);
+            sr_wram_wr16(w, 0x0226, (uint16_t)(dst + 0x0A00));
+        }
+
+        if (sr_wram_rd16(w, 0x0214) != 0) {
+            did = true;
+            sr_wram_wr16(w, 0x0214, 0);
+            sr_vram_copy_from_wram(0x7800, w + 0x23A0, 0x0740);
+        }
+
+        if (sr_wram_rd16(w, 0x0216) != 0) {
+            did = true;
+            uint16_t bytes = sr_wram_rd16(w, 0x022C);
+            uint16_t dst = sr_wram_rd16(w, 0x022A);
+            sr_vram_copy_from_wram(dst, w + 0x2AE0, bytes);
+            sr_wram_wr16(w, 0x0216, 0);
+        }
+
+        if (sr_wram_rd16(w, 0x0218) != 0) {
+            did = true;
+            uint16_t src = sr_wram_rd16(w, 0x022A);
+            for (int i = 0; i < 8; i++) {
+                uint16_t word = snesrecomp_read_vram((uint16_t)(src + i));
+                w[0x2AE0 + i * 2] = (uint8_t)(word & 0xff);
+                w[0x2AE1 + i * 2] = (uint8_t)(word >> 8);
+            }
+            sr_wram_wr16(w, 0x0218, 0);
+        }
+
+        if (!did) break;
+    }
+    return false;  /* let the wait routine run; its flag is now clear */
+}
+
+extern void gen_resume_register_all(void) __attribute__((weak));
+extern void vm_register_all(void) __attribute__((weak));
+extern void vm_resume_register_all(void) __attribute__((weak));
+extern void sr_mouse_register(void) __attribute__((weak));
+
+void sr_native_register(void) {
+    /* The call-graph pruner excludes the boot/main-thread chain and the
+     * force-pruned poll/boot wait loops because genuine-CPU timing in the
+     * hybrid shifts their phase. The native scheduler suspends/resumes them
+     * correctly, so register them here alongside the lifted spine. */
+    func_table_register(0x80A0B6u, gen_80A0B6);
+    func_table_register(0x80A0DFu, gen_80A0DF);
+    func_table_register(0x80A0EBu, gen_80A0EB);
+    func_table_register(0x80A113u, gen_80A113);
+    func_table_register(0x81E77Du, gen_81E77D);
+    func_table_register(0x81F1EAu, gen_81F1EA);
+    func_table_register(0x81D651u, gen_81D651);
+    func_table_register(0x80960Bu, gen_80960B);
+    if (gen_resume_register_all) gen_resume_register_all();
+    if (vm_register_all) vm_register_all();
+    if (vm_resume_register_all) vm_resume_register_all();
+    if (sr_mouse_register) sr_mouse_register();
+}
+
+void sr_native_boot(void) {
+    /* Match the post-reset opcode state just before the reset vector runs.
+     * The genuine CPU reset path consumes 54 master cycles (reset sequence +
+     * reset-vector fetch) before entering the reset handler; keep PPU/APU phase
+     * identical to snes_runFrame. */
+    recomp_tick(54);
+    g_cpu.S = 0x01FD;
+    recomp_native_set_pc(0x00E34Cu);
+}
+
+/* Wide View OAM helpers called by the patched generated actor emitters. */
+bool sr_wide_enabled(void) {
+    return snesrecomp_wide_view_enabled();
+}
+
+uint16_t sr_wide_x_cull_limit(void) {
+    return sr_wide_enabled() ? 0x0130u : 0x00F8u;
+}
+
+uint16_t sr_wide_x_neg_limit(void) {
+    return sr_wide_enabled() ? 0xFFC0u : 0xFFF8u;
+}
+
+bool sr_wide_x_neg_ok(uint16_t x) {
+    return sr_wide_enabled() && x >= 0xFFC0u;
+}
+
+static void sr_wide_oam_store_x_common(uint32_t byte_addr, uint16_t native_x) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    // Match the single bus-success tick of the original generated STA.
+    recomp_tick_access(byte_addr);
+    uint32_t off = byte_addr & 0x1FFFFu;
+    if (off < 0x3CE4u || off >= 0x3CE4u + 0x200u) return;
+    uint32_t sprite = (off - 0x3CE4u) >> 2;
+    uint32_t high_off = 0x3EE4u + (sprite >> 2);
+    uint8_t x_bit = (uint8_t)(1u << ((sprite & 3u) * 2u));
+
+    if (!sr_wide_enabled()) {
+        // Preserve native OAM bytes and high-table state exactly; the game's
+        // $80B726 path sets legacy negative-X high bits itself.
+        w[off] = (uint8_t)(native_x & 0xFFu);
+        return;
+    }
+
+    int logical = (int)(int16_t)native_x + 48;
+    if (logical < -16 || logical >= 352) return;
+    uint16_t raw;
+    if (logical < 0)
+        raw = (uint16_t)(logical + 512);          /* negative left focus -16..-1 */
+    else if (logical < 48)
+        raw = (uint16_t)(256 + logical);          /* extra left 0..47 */
+    else if (logical < 304)
+        raw = (uint16_t)(logical - 48);           /* centered native X 0..255 */
+    else
+        raw = (uint16_t)logical;                  /* extra right 304..351 */
+    w[off] = (uint8_t)(raw & 0xFFu);
+    if (raw & 0x100u)
+        w[high_off] |= x_bit;
+    else
+        w[high_off] &= (uint8_t)~x_bit;
+}
+
+/* Write an actor sprite X byte.  Native mode stores the original byte; Wide
+ * View shifts native screen X by +48 to the centered logical viewport and
+ * encodes the 9-bit OAM X in the software high-table (X msb per sprite). */
+void sr_wide_oam_store_x(uint32_t byte_addr, uint16_t native_x) {
+    sr_wide_oam_store_x_common(byte_addr, native_x);
+}
+
+/* B726 path: read the full signed 16-bit native screen X from direct page
+ * without adding extra generated bus-read ticks (original code wrote low byte
+ * only). */
+void sr_wide_oam_store_x_dp(uint32_t byte_addr, uint16_t dp_addr) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    uint32_t a = dp_addr & 0x1FFFFu;
+    uint16_t native_x = (uint16_t)(w[a] | (w[(a + 1u) & 0x1FFFFu] << 8));
+    sr_wide_oam_store_x_common(byte_addr, native_x);
+}
+
+void sr_native_nmi(void) {
+    recomp_native_set_pc(0x00C0E2u);
+}

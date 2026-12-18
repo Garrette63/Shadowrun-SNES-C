@@ -1,0 +1,10 @@
+# Boot to title screen and start a new game (LakeSnes frame timing).
+# Format: <frame> <BUTTON...>; button state persists until changed; '-' clears.
+1500 START     # skip intro text crawl
+1502 -
+1950 START     # skip city intro -> title screen
+1952 -
+2300 DOWN      # move cursor to START SAVED GAME
+2310 UP        # move back to START NEW GAME
+2400 START     # confirm selection -> new game (morgue scene by ~2999)
+2402 -

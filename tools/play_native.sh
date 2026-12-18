@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Launch the strictly native Shadowrun build (windowed, live keyboard/gamepad input).
+# Shows the native launcher first: Start Game / Load Game / Options / Controls / About / Quit.
+# Pass --no-launcher to skip the launcher (or set SMK_NO_LAUNCHER=1).
+# Also accepts srrun options such as --load-slot N.
+# Keys (default): W/A/S/D=D-pad  Tab=Start  LeftCtrl=Select  Q=L  E=R
+# (B/Y/A/X keyboard slots are unbound by default; use mouse or a gamepad)
+# F5 = quick save (cycles quick slots 1-2-3), F9 = quick load (most recent).
+# Escape opens the pause menu (Resume / Save Game / Load Game / Options / Controls / About / Quit).
+# Speed tiers: F1 = 1X   F2 = 2X   F3 = 3X (Options also has clickable 1X/2X/3X buttons).
+# Mouse: in-game cursor follows the mouse during field play; left click = Select/Confirm/Fire
+# (plus hand action on targets), right click = toggle hand/weapon cursor mode; Jake stands still while aiming.
+# In game menus/dialogue choices: wheel = move selection up/down, left click = select/confirm, right click = back/cancel.
+# Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.
+# Options -> Mouse Aim toggles the whole mouse-control layer (persisted as mouse_aim= in smk_config.ini).
+# Options -> Wide View toggles extra world columns with native 256 centered (persisted as wide_view=).
+# Save slots: 10 free slots live in the per-user save folder (Linux:
+# ~/.local/share/shadowrun-native/saves; override with SHADOWRUN_SAVE_DIR;
+# legacy savestates/ is migrated automatically). Each slot keeps its previous
+# copy in the save folder's backups/ subfolder, and corrupt primary states load
+# F5 quick-saves to 3 cycling quick slots (quick_01..03), F9 loads the newest
+# quick save. All 13 slots appear in the Save Game / Load Game browser.
+# ROM data is cached in extracted_data/ after launcher Extract ROM Data; when
+# present it is loaded instead of the ROM file (SMK_USE_ROM=1 forces the ROM).
+# Extract ROM is available only on the startup launcher, not the in-game pause menu.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+if [ ! -x build/srrun_native ]; then
+  echo "build/srrun_native not found. Run: bash tools/phase9_native.sh" >&2
+  exit 1
+fi
+exec ./build/srrun_native --rom "$ROOT/Shadowrun (USA).sfc" --frames 0 --native "$@"

@@ -1,0 +1,652 @@
+diff --git a/include/snesrecomp/bus.h b/include/snesrecomp/bus.h
+index c996fd0..bd24d9b 100644
+--- a/include/snesrecomp/bus.h
++++ b/include/snesrecomp/bus.h
+@@ -32,6 +32,29 @@ void     bus_write16(uint8_t bank, uint16_t addr, uint16_t val);
+  * SMK_RECOMP_CYCLEACCURATE is set). Autogen emits one call per recompiled
+  * instruction with that instruction's real master-cycle cost. */
+ void     recomp_tick(int cycles);
++/* Instruction-start timing with architectural PC (0xBBPPPP). Enables
++ * frame-aware suspension of native bodies at vblank/frame boundaries. */
++void     recomp_tick_at(uint32_t pc, int cycles);
++/* Per-byte boundary check + fetch timing for MVN/MVP native loops. */
++void     recomp_block_move_begin_iteration(void);
++
++/* Exact instruction-cycle helpers. These mirror LakeSnes's bus-access timing
++ * (fast/slow ROM, WRAM, I/O, stack) so generated C can charge the genuine
++ * instruction total instead of a static estimate. */
++int      recomp_access_cycles(uint32_t adr);
++int      recomp_code_cycles(uint8_t bank, uint16_t pc, int bytes);
++int      recomp_data_cycles(uint32_t ea, int bytes);
++int      recomp_stack_cycles(uint16_t sp, int bytes, bool push);
++uint16_t recomp_peek16(uint32_t ea);
++uint32_t recomp_peek24(uint32_t ea);
++int      recomp_block_move_cycles(uint8_t dst, uint8_t src, uint16_t x, uint16_t y,
++                                  uint16_t count, bool x8, int step, int fetch_cycles);
++
++/* Access-ordered timing: when a native body runs in the timed loop, advance the
++ * clock by the genuine bus-access cost immediately around each generated memory
++ * or stack access. Validation and untimed paths leave this off. */
++extern bool g_recomp_native_timed;
++void     recomp_tick_access(uint32_t adr);
+ 
+ /* Direct WRAM access (faster than bus routing for stack/DP operations) */
+ uint8_t  bus_wram_read8(uint32_t offset);
+diff --git a/include/snesrecomp/func_table.h b/include/snesrecomp/func_table.h
+index 4165d85..f036379 100644
+--- a/include/snesrecomp/func_table.h
++++ b/include/snesrecomp/func_table.h
+@@ -85,6 +85,14 @@ unsigned long recomp_timed_intercept_hits(void);
+  */
+ bool recomp_timed_spin(int master_cycles);
+ 
++/*
++ * Interrupt yield for native code: syncs live native registers to the timed CPU,
++ * services one pending NMI/IRQ (running the real handler on LakeSnes), then restores
++ * the native registers. Safe to call from a translated spin loop that waits on a
++ * RAM flag updated by an interrupt handler. Returns true if an interrupt was serviced.
++ */
++bool recomp_timed_yield(void);
++
+ /*
+  * Lockstep validation: on each call of snes_addr inside the timed loop, run the
+  * registered native body on a saved copy of the machine, restore, let the ROM
+diff --git a/include/snesrecomp/gen_ops.h b/include/snesrecomp/gen_ops.h
+index fdfb447..90eb97b 100644
+--- a/include/snesrecomp/gen_ops.h
++++ b/include/snesrecomp/gen_ops.h
+@@ -22,11 +22,11 @@
+ #include "bus.h"
+ 
+ /* ---- memory ------------------------------------------------------------ */
+-static inline uint8_t  g_rd8(uint32_t ea)  { return bus_read8((uint8_t)(ea >> 16), (uint16_t)ea); }
++static inline uint8_t  g_rd8(uint32_t ea)  { recomp_tick_access(ea); return bus_read8((uint8_t)(ea >> 16), (uint16_t)ea); }
+ static inline uint16_t g_rd16(uint32_t ea) {
+     return (uint16_t)(g_rd8(ea) | (g_rd8((ea & 0xFF0000) | (uint16_t)(ea + 1)) << 8));
+ }
+-static inline void g_wr8(uint32_t ea, uint8_t v) { bus_write8((uint8_t)(ea >> 16), (uint16_t)ea, v); }
++static inline void g_wr8(uint32_t ea, uint8_t v) { recomp_tick_access(ea); bus_write8((uint8_t)(ea >> 16), (uint16_t)ea, v); }
+ static inline void g_wr16(uint32_t ea, uint16_t v) {
+     g_wr8(ea, (uint8_t)v);
+     g_wr8((ea & 0xFF0000) | (uint16_t)(ea + 1), (uint8_t)(v >> 8));
+@@ -67,8 +67,8 @@ static inline void g_seta8(uint8_t v)   { g_cpu.C = (uint16_t)((g_cpu.C & 0xFF00
+ static inline void g_setidx(uint16_t *r, uint16_t v, bool wide) { *r = wide ? v : (uint16_t)(v & 0xFF); }
+ 
+ /* ---- stack (bank $00) --------------------------------------------------- */
+-static inline void    g_push8(uint8_t v)  { bus_write8(0x00, g_cpu.S, v); g_cpu.S--; }
+-static inline uint8_t g_pull8(void)       { g_cpu.S++; return bus_read8(0x00, g_cpu.S); }
++static inline void    g_push8(uint8_t v)  { recomp_tick_access(g_cpu.S); bus_write8(0x00, g_cpu.S, v); g_cpu.S--; }
++static inline uint8_t g_pull8(void)       { g_cpu.S++; recomp_tick_access(g_cpu.S); return bus_read8(0x00, g_cpu.S); }
+ static inline void    g_push16(uint16_t v){ g_push8((uint8_t)(v >> 8)); g_push8((uint8_t)v); }
+ static inline uint16_t g_pull16(void)     { uint8_t lo = g_pull8(); return (uint16_t)(lo | (g_pull8() << 8)); }
+ 
+@@ -170,19 +170,29 @@ static inline void g_bit16(uint16_t m, bool imm) {
+ /* MVN/MVP: move C+1 bytes from src_bank:X to dst_bank:Y, DB = dst_bank. */
+ static inline void g_mvn(uint8_t dst, uint8_t src) {
+     g_cpu.DB = dst;
+-    do {
+-        bus_write8(dst, g_cpu.Y, bus_read8(src, g_cpu.X));
++    for (;;) {
++        recomp_block_move_begin_iteration();
++        uint8_t v = g_rd8(((uint32_t)src << 16) | g_cpu.X);
++        g_wr8(((uint32_t)dst << 16) | g_cpu.Y, v);
+         g_cpu.X = g_cpu.flag_X ? (uint8_t)(g_cpu.X + 1) : (uint16_t)(g_cpu.X + 1);
+         g_cpu.Y = g_cpu.flag_X ? (uint8_t)(g_cpu.Y + 1) : (uint16_t)(g_cpu.Y + 1);
+-    } while (g_cpu.C-- != 0);
++        bool more = (g_cpu.C-- != 0);
++        recomp_tick(12);   /* two internal idle cycles */
++        if (!more) break;
++    }
+ }
+ static inline void g_mvp(uint8_t dst, uint8_t src) {
+     g_cpu.DB = dst;
+-    do {
+-        bus_write8(dst, g_cpu.Y, bus_read8(src, g_cpu.X));
++    for (;;) {
++        recomp_block_move_begin_iteration();
++        uint8_t v = g_rd8(((uint32_t)src << 16) | g_cpu.X);
++        g_wr8(((uint32_t)dst << 16) | g_cpu.Y, v);
+         g_cpu.X = g_cpu.flag_X ? (uint8_t)(g_cpu.X - 1) : (uint16_t)(g_cpu.X - 1);
+         g_cpu.Y = g_cpu.flag_X ? (uint8_t)(g_cpu.Y - 1) : (uint16_t)(g_cpu.Y - 1);
+-    } while (g_cpu.C-- != 0);
++        bool more = (g_cpu.C-- != 0);
++        recomp_tick(12);   /* two internal idle cycles */
++        if (!more) break;
++    }
+ }
+ 
+ #endif /* SNESRECOMP_GEN_OPS_H */
+diff --git a/src/bus.c b/src/bus.c
+index 9aadb89..3da8824 100644
+--- a/src/bus.c
++++ b/src/bus.c
+@@ -104,6 +104,90 @@ void bus_write8(uint8_t bank, uint16_t addr, uint8_t val) {
+     }
+ }
+ 
++/* --- Exact cycle accounting helpers ---------------------------------------
++ * Mirror LakeSnes's snes_getAccessTime() rules. snes_cpuRead/cpuWrite charge
++ * access_time master cycles per bus byte, and snes_cpuIdle charges 6 master
++ * cycles per internal cycle. Autogen uses these helpers to emit the genuine
++ * total for each translated instruction. */
++int recomp_access_cycles(uint32_t adr) {
++    Snes *snes = snesrecomp_get_snes();
++    uint8_t bank = (uint8_t)(adr >> 16);
++    uint16_t a = (uint16_t)adr;
++    if ((bank < 0x40 || (bank >= 0x80 && bank < 0xC0)) && a < 0x8000) {
++        if (a < 0x2000 || a >= 0x6000) return 8;
++        if (a < 0x4000 || a >= 0x4200) return 6;
++        return 12;
++    }
++    return (snes && snes->fastMem && bank >= 0x80) ? 6 : 8;
++}
++
++bool g_recomp_native_timed = false;
++
++void recomp_tick_access(uint32_t adr) {
++    if (!g_recomp_native_timed) return;
++    Snes *snes = snesrecomp_get_snes();
++    if (!snes) return;
++    int cycles = recomp_access_cycles(adr);
++    dma_handleDma(snes->dma, cycles);
++    snes_runCycles(snes, cycles);
++}
++
++int recomp_code_cycles(uint8_t bank, uint16_t pc, int bytes) {
++    int total = 0;
++    for (int i = 0; i < bytes; i++)
++        total += recomp_access_cycles(((uint32_t)bank << 16) | (uint16_t)(pc + i));
++    return total;
++}
++
++int recomp_data_cycles(uint32_t ea, int bytes) {
++    int total = 0;
++    for (int i = 0; i < bytes; i++)
++        total += recomp_access_cycles((ea & 0xFF0000u) | (uint16_t)(ea + i));
++    return total;
++}
++
++int recomp_stack_cycles(uint16_t sp, int bytes, bool push) {
++    int total = 0;
++    for (int i = 0; i < bytes; i++) {
++        uint16_t a = push ? (uint16_t)(sp - i) : (uint16_t)(sp + 1 + i);
++        total += recomp_access_cycles(a);   /* stack is bank $00 */
++    }
++    return total;
++}
++
++uint16_t recomp_peek16(uint32_t ea) {
++    Snes *snes = snesrecomp_get_snes();
++    if (!snes) return 0;
++    uint8_t lo = snes_read(snes, ea);
++    uint8_t hi = snes_read(snes, (ea & 0xFF0000u) | (uint16_t)(ea + 1));
++    return (uint16_t)(lo | (hi << 8));
++}
++
++uint32_t recomp_peek24(uint32_t ea) {
++    return (uint32_t)recomp_peek16(ea) |
++           ((uint32_t)snes_read(snesrecomp_get_snes(),
++                                (ea & 0xFF0000u) | (uint16_t)(ea + 2)) << 16);
++}
++
++int recomp_block_move_cycles(uint8_t dst, uint8_t src, uint16_t x, uint16_t y,
++                             uint16_t count, bool x8, int step, int fetch_cycles) {
++    int total = 0;
++    uint32_t n = (uint32_t)count + 1;
++    for (uint32_t i = 0; i < n; i++) {
++        int radr = recomp_access_cycles(((uint32_t)src << 16) | x);
++        int wadr = recomp_access_cycles(((uint32_t)dst << 16) | y);
++        total += fetch_cycles + 12 + radr + wadr;   /* fetch + two idles + R/W */
++        if (x8) {
++            x = (uint16_t)((x + step) & 0xFF);
++            y = (uint16_t)((y + step) & 0xFF);
++        } else {
++            x = (uint16_t)(x + step);
++            y = (uint16_t)(y + step);
++        }
++    }
++    return total;
++}
++
+ uint16_t bus_read16(uint8_t bank, uint16_t addr) {
+     uint8_t lo = bus_read8(bank, addr);
+     uint16_t next_addr = addr + 1;
+diff --git a/src/recomp_interp.c b/src/recomp_interp.c
+index ba7373a..e07eaeb 100644
+--- a/src/recomp_interp.c
++++ b/src/recomp_interp.c
+@@ -1,3 +1,4 @@
++#define _GNU_SOURCE
+ /*
+  * Interpreter fallback for not-yet-recompiled code.
+  *
+@@ -34,6 +35,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <ucontext.h>
+ 
+ extern Snes *snesrecomp_get_snes(void);
+ 
+@@ -76,6 +78,8 @@ static void apu_catchup_if_port(Snes *snes, uint32_t adr) {
+ static void ppu_status_advance(Snes *snes, uint32_t adr) {
+     if ((uint16_t)adr != 0x4212) return;
+     snes->hPos += 192;
++    if (snes->autoJoyTimer > 0)
++        snes->autoJoyTimer = snes->autoJoyTimer > 192 ? (uint16_t)(snes->autoJoyTimer - 192) : 0;
+     if (snes->hPos >= 1364) {
+         snes->hPos -= 1364;
+         snes->vPos++;
+@@ -182,6 +186,9 @@ void recomp_interp_call(uint32_t snes_addr, bool is_long) {
+     s_interp_calls++;
+     Snes *snes = snesrecomp_get_snes();
+     if (!snes || !snes->cpu) return;
++    if (getenv("SMK_INTERP_ADDRDBG"))
++        fprintf(stderr, "[INTERP] $%06X frame=%u long=%d\n",
++                snes_addr, snes->frames, is_long ? 1 : 0);
+     Cpu *c = snes->cpu;
+ 
+     /* Save and swap in untimed memory handlers */
+@@ -351,7 +358,7 @@ void recomp_interp_call(uint32_t snes_addr, bool is_long) {
+ extern bool (*g_cpuRecompHook)(Cpu*);
+ 
+ typedef struct { uint32_t addr; bool is_long; } TimedIntercept;
+-static TimedIntercept s_intercepts[128];
++static TimedIntercept s_intercepts[1024];
+ static int            s_intercept_count = 0;
+ static unsigned long  s_intercept_hits  = 0;
+ 
+@@ -377,12 +384,120 @@ bool recomp_timed_spin(int master_cycles) {
+     return true;
+ }
+ 
++/* Service a pending NMI/IRQ while a native body is running. The handler executes on
++ * the real timed CPU with the native register state; when RTI unwinds the stack, the
++ * native register state is restored and the native body continues. Memory/PPU/APU
++ * side effects from the handler persist, matching hardware. */
++static int s_yield_depth = 0;
++
++bool recomp_timed_yield(void) {
++    Snes *sn = snesrecomp_get_snes();
++    if (!s_timed_depth || !sn || !sn->cpu) return false;
++    if (sn->cpu->waiting || sn->cpu->stopped) return false;
++    if (s_yield_depth >= 8) return false;
++    Cpu *c = sn->cpu;
++    sync_to_lake(c);
++    bool take_nmi = c->nmiWanted;
++    bool take_irq = c->irqWanted && !c->i;
++    if (!take_nmi && !take_irq) return false;
++
++    SnesCpu saved = g_cpu;
++    /* Shadowrun's NMI handler switches the stack (TCS to $1CD7), so completion cannot
++     * be detected by SP unwinding. Push a sentinel return address and stop once RTI
++     * restores it to PC. */
++    enum { YIELD_SENTINEL_PC = 0x0001 };
++    c->pc = YIELD_SENTINEL_PC;
++    c->intWanted = true;      /* force interrupt entry on next opcode dispatch */
++    s_yield_depth++;
++    long ops = 0;
++    cpu_runOpcode(c);         /* cpu_doInterrupt: pushes frame, loads vector */
++    while (c->pc != YIELD_SENTINEL_PC && ops < 2000000L) {
++        if (c->waiting || c->stopped) break;
++        cpu_runOpcode(c);
++        ops++;
++    }
++    c->intWanted = false;
++    s_yield_depth--;
++    g_cpu = saved;
++    return true;
++}
++
+ /* Redirect protocol: an intercepted function whose original ends in a JMP/JML
+  * (not RTS/RTL) calls recomp_set_redirect(target) instead of returning; the
+  * hook then sets PB:PC to the target (no stack pop), matching the jump. */
+ static uint32_t s_redirect = 0xFFFFFFFFu;   /* sentinel = no redirect */
+ void recomp_set_redirect(uint32_t snes_addr) { s_redirect = snes_addr; }
+ 
++/* --- Frame-aware native-body suspension -----------------------------------
++ * A native body runs many 65816 instructions without returning to the outer
++ * snes_runFrame loop. If it crosses a vblank/frame boundary, genuine code
++ * would have returned from cpu_runOpcode at that boundary. Keep the native C
++ * call stack alive in a coroutine and yield back to the hook with the CPU
++ * architectural PC set to the next native instruction. The outer frame loop
++ * can then finish/re-enter normally (including dispatching NMI at the exact
++ * boundary), and the hook resumes the coroutine when the CPU reaches that PC.
++ */
++typedef struct {
++    ucontext_t coro, caller;
++    uint8_t   *stack;
++    int        state;       /* 0 idle, 1 running, 2 suspended, 3 completed */
++    void     (*fn)(void);
++    uint32_t   entry_pc;
++    bool       entry_is_long;
++    uint32_t   suspend_pc;
++    uint16_t   suspend_sp;
++    SnesCpu    saved_cpu;
++    uint32_t   saved_redirect;
++    int        saved_depth;
++    bool       base_vblank;
++    uint32_t   base_frames;
++} SuspendCoro;
++static SuspendCoro s_co;
++
++static void coro_entry(void) {
++    s_co.fn();
++    s_co.state = 3;
++    swapcontext(&s_co.coro, &s_co.caller);
++    /* A completed coroutine is never resumed. */
++    abort();
++}
++
++static uint32_t s_current_insn_pc = 0;
++
++void recomp_tick_at(uint32_t pc, int cycles) {
++    s_current_insn_pc = pc;
++    Snes *sn = snesrecomp_get_snes();
++    if (s_co.state == 1 && sn && sn->cpu &&
++        (sn->inVblank != s_co.base_vblank || sn->frames != s_co.base_frames)) {
++        Cpu *c = sn->cpu;
++        s_co.suspend_pc = pc;
++        s_co.saved_cpu = g_cpu;
++        s_co.saved_redirect = s_redirect;
++        s_co.saved_depth = s_timed_depth;
++        sync_to_lake(c);
++        c->pc = (uint16_t)pc;
++        c->k  = (uint8_t)(pc >> 16);
++        c->intWanted = c->nmiWanted || (c->irqWanted && !c->i);
++        s_co.suspend_sp = c->sp;
++        s_co.state = 2;
++        swapcontext(&s_co.coro, &s_co.caller);
++        /* Resumed: restore native state and adopt the new frame's baseline. */
++        g_cpu = s_co.saved_cpu;
++        s_co.state = 1;
++        if (sn) {
++            s_co.base_vblank = sn->inVblank;
++            s_co.base_frames = sn->frames;
++        }
++    }
++    recomp_tick(cycles);
++}
++
++void recomp_block_move_begin_iteration(void) {
++    uint32_t pc = s_current_insn_pc;
++    int fetch = recomp_code_cycles((uint8_t)(pc >> 16), (uint16_t)pc, 3);
++    recomp_tick_at(pc, fetch);
++}
++
+ /* --- Call-target profiler (Phase-3 target finding) -----------------------
+  * When enabled, tallies the target of every direct JSR/JSL the timed CPU
+  * executes, so the hottest leaves (best recompilation targets) can be ranked.
+@@ -672,7 +787,67 @@ static bool validate_hook(Cpu *c) {
+     return true;
+ }
+ 
++static bool finish_native_return(Cpu *c, bool is_long) {
++    sync_to_lake(c);     /* g_cpu -> LakeSnes CPU regs */
++
++    /* JMP/JML exit: the function redirected instead of returning. Set PB:PC to
++     * the target without popping the stack (matches the original jump). */
++    if (s_redirect != 0xFFFFFFFFu) {
++        c->pc = (uint16_t)s_redirect;
++        c->k  = (uint8_t)(s_redirect >> 16);
++        s_redirect = 0xFFFFFFFFu;
++        s_intercept_hits++;
++        return true;
++    }
++
++    {
++        static long extra = -2;
++        if (extra == -2) { const char *env = getenv("SMK_RECOMP_CYCLES"); extra = env ? atol(env) : 0; }
++        if (extra > 0) { Snes *sn = snesrecomp_get_snes(); if (sn) snes_runCycles(sn, (int)extra); }
++    }
++
++    /* Simulate the routine's terminating RTS (near) / RTL (long). */
++    uint16_t sp = c->sp;
++    uint16_t lo = bus_read8(0x00, (sp + 1) & 0xFFFF);
++    uint16_t hi = bus_read8(0x00, (sp + 2) & 0xFFFF);
++    c->pc = (uint16_t)((lo | (hi << 8)) + 1);
++    if (is_long) {
++        c->k  = (uint8_t)bus_read8(0x00, (sp + 3) & 0xFFFF);
++        c->sp = (uint16_t)((sp + 3) & 0xFFFF);
++    } else {
++        c->sp = (uint16_t)((sp + 2) & 0xFFFF);
++    }
++    s_intercept_hits++;
++    return true;
++}
++
+ static bool timed_recomp_hook(Cpu *c) {
++    static int prof_ind = -1;
++    if (prof_ind < 0) prof_ind = getenv("SMK_PROFILE_INDIRECT") ? 1 : 0;
++    uint32_t pc_now = ((uint32_t)c->k << 16) | (uint16_t)c->pc;
++    /* Resume a native body that was suspended at a vblank/frame boundary. */
++    if (s_co.state == 2 && pc_now == s_co.suspend_pc && c->sp == s_co.suspend_sp) {
++        Snes *sn = snesrecomp_get_snes();
++        g_cpu = s_co.saved_cpu;
++        s_redirect = s_co.saved_redirect;
++        s_co.base_vblank = sn ? sn->inVblank : false;
++        s_co.base_frames = sn ? sn->frames : 0;
++        s_co.state = 1;
++        bool prev_timed = g_recomp_native_timed;
++        int prev_depth = s_timed_depth;
++        g_recomp_native_timed = true;
++        s_timed_depth = s_co.saved_depth;
++        swapcontext(&s_co.caller, &s_co.coro);
++        g_recomp_native_timed = prev_timed;
++        s_timed_depth = prev_depth;
++        if (s_co.state == 3) {
++            bool is_long = s_co.entry_is_long;
++            s_co.state = 0;
++            return finish_native_return(c, is_long);
++        }
++        /* Yielded again; recomp_tick_at already synced c and set its PC. */
++        return true;
++    }
+     if (s_profile) {
+         uint8_t op = bus_read8(c->k, c->pc);
+         if (op == 0x20) {  /* JSR abs (near) */
+@@ -685,12 +860,39 @@ static bool timed_recomp_hook(Cpu *c) {
+                        | ((uint32_t)bus_read8(c->k, c->pc + 2) << 8)
+                        | ((uint32_t)bus_read8(c->k, c->pc + 3) << 16);
+             tally_call(t, c->mf, c->xf, 1);
++        } else if (op == 0xDC) {  /* JML [abs] — frame/dynamic handler trampoline */
++            uint16_t adr = (uint16_t)(bus_read8(c->k, c->pc + 1) |
++                                      (bus_read8(c->k, c->pc + 2) << 8));
++            uint32_t t = bus_read8(0, adr)
++                       | ((uint32_t)bus_read8(0, (uint16_t)(adr + 1)) << 8)
++                       | ((uint32_t)bus_read8(0, (uint16_t)(adr + 2)) << 16);
++            tally_call(t, c->mf, c->xf, 1);
++        } else if (op == 0xFC && prof_ind) {  /* JSR (abs,X) table call */
++            uint16_t adr = (uint16_t)(bus_read8(c->k, c->pc + 1) |
++                                      (bus_read8(c->k, c->pc + 2) << 8));
++            uint16_t ptr = (uint16_t)(adr + c->x);
++            uint16_t tgt = bus_read8(c->k, ptr) |
++                           (bus_read8(c->k, (uint16_t)(ptr + 1)) << 8);
++            tally_call(((uint32_t)c->k << 16) | tgt, c->mf, c->xf, 0);
++        } else if (op == 0x6C && prof_ind) {  /* JMP (abs) table tail */
++            uint16_t adr = (uint16_t)(bus_read8(c->k, c->pc + 1) |
++                                      (bus_read8(c->k, c->pc + 2) << 8));
++            uint16_t tgt = bus_read8(0, adr) |
++                           (bus_read8(0, (uint16_t)(adr + 1)) << 8);
++            tally_call(((uint32_t)c->k << 16) | tgt, c->mf, c->xf, 0);
++        } else if (op == 0x7C && prof_ind) {  /* JMP (abs,X) table tail */
++            uint16_t adr = (uint16_t)(bus_read8(c->k, c->pc + 1) |
++                                      (bus_read8(c->k, c->pc + 2) << 8));
++            uint16_t ptr = (uint16_t)(adr + c->x);
++            uint16_t tgt = bus_read8(c->k, ptr) |
++                           (bus_read8(c->k, (uint16_t)(ptr + 1)) << 8);
++            tally_call(((uint32_t)c->k << 16) | tgt, c->mf, c->xf, 0);
+         }
+     }
+ 
+     if (s_val_n && validate_hook(c)) return false;   /* genuine routine runs */
+ 
+-    uint32_t pc = ((uint32_t)c->k << 16) | (uint16_t)c->pc;
++    uint32_t pc = pc_now;
+     const TimedIntercept *e = NULL;
+     for (int i = 0; i < s_intercept_count; i++)
+         if (s_intercepts[i].addr == pc) { e = &s_intercepts[i]; break; }
+@@ -708,45 +910,59 @@ static bool timed_recomp_hook(Cpu *c) {
+ 
+     sync_from_lake(c);   /* LakeSnes CPU regs -> g_cpu (native body reads these) */
+     s_redirect = 0xFFFFFFFFu;
+-    s_timed_depth++;
+-    fn();                /* run recompiled native body (g_cpu + recomp bus) */
+-    s_timed_depth--;
+-    sync_to_lake(c);     /* g_cpu -> LakeSnes CPU regs */
+ 
+-    /* JMP/JML exit: the function redirected instead of returning. Set PB:PC to
+-     * the target without popping the stack (matches the original jump). */
+-    if (s_redirect != 0xFFFFFFFFu) {
+-        c->pc = (uint16_t)s_redirect;
+-        c->k  = (uint8_t)(s_redirect >> 16);
+-        s_redirect = 0xFFFFFFFFu;
+-        s_intercept_hits++;
+-        return true;
+-    }
+-
+-    /* Optional cycle accounting: advance the timed clock by the original
+-     * routine's non-DMA instruction cycles, which running the native body
+-     * instantly skips. SMK_RECOMP_CYCLES=N (diagnostic/tuning while the
+-     * per-function model is calibrated). */
+-    {
+-        static long extra = -2;
+-        if (extra == -2) { const char *e = getenv("SMK_RECOMP_CYCLES"); extra = e ? atol(e) : 0; }
+-        if (extra > 0) { Snes *sn = snesrecomp_get_snes(); if (sn) snes_runCycles(sn, (int)extra); }
++    /* Top-level interception: run the native body in a resumable coroutine so
++     * it can yield back at a vblank/frame boundary. Nested hooks (inside an
++     * interpreted callee or an NMI handler while suspended) run directly. */
++    if (s_co.state == 0 && s_timed_depth == 0) {
++        if (!s_co.stack) s_co.stack = (uint8_t *)malloc(1u << 20);
++        if (s_co.stack) {
++            Snes *sn = snesrecomp_get_snes();
++            getcontext(&s_co.coro);
++            s_co.coro.uc_stack.ss_sp = s_co.stack;
++            s_co.coro.uc_stack.ss_size = 1u << 20;
++            s_co.coro.uc_link = NULL;
++            s_co.fn = fn;
++            s_co.entry_pc = pc;
++            s_co.entry_is_long = e->is_long;
++            s_co.base_vblank = sn ? sn->inVblank : false;
++            s_co.base_frames = sn ? sn->frames : 0;
++            makecontext(&s_co.coro, coro_entry, 0);
++            s_co.state = 1;
++            bool prev_timed = g_recomp_native_timed;
++            int prev_depth = s_timed_depth;
++            g_recomp_native_timed = true;
++            s_timed_depth++;
++            swapcontext(&s_co.caller, &s_co.coro);
++            g_recomp_native_timed = prev_timed;
++            s_timed_depth = prev_depth;
++            if (s_co.state == 2) {
++                /* recomp_tick_at set c->PC/SP to the suspended instruction. */
++                return true;
++            }
++            s_co.state = 0;
++            return finish_native_return(c, e->is_long);
++        }
+     }
+ 
+-    /* Simulate the routine's terminating RTS (near) / RTL (long), using the
+-     * return frame the calling JSR/JSL pushed. Stack lives in bank $00. */
+-    uint16_t sp = c->sp;
+-    uint16_t lo = bus_read8(0x00, (sp + 1) & 0xFFFF);
+-    uint16_t hi = bus_read8(0x00, (sp + 2) & 0xFFFF);
+-    c->pc = (uint16_t)((lo | (hi << 8)) + 1);
+-    if (e->is_long) {
+-        c->k  = (uint8_t)bus_read8(0x00, (sp + 3) & 0xFFFF);
+-        c->sp = (uint16_t)((sp + 3) & 0xFFFF);
+-    } else {
+-        c->sp = (uint16_t)((sp + 2) & 0xFFFF);
++    s_timed_depth++;
++    bool prev_timed = g_recomp_native_timed;
++    g_recomp_native_timed = true;
++    Snes *frame_sn = snesrecomp_get_snes();
++    uint32_t frame_before = frame_sn ? frame_sn->frames : 0;
++    uint64_t cyc_before = frame_sn ? frame_sn->cycles : 0;
++    bool vb_before = frame_sn ? frame_sn->inVblank : false;
++    fn();                /* run recompiled native body (g_cpu + recomp bus) */
++    g_recomp_native_timed = prev_timed;
++    if (frame_sn && getenv("SMK_RECOMP_FRAMEDBG")) {
++        uint64_t elapsed = frame_sn->cycles - cyc_before;
++        if (frame_sn->frames != frame_before || frame_sn->inVblank != vb_before || elapsed > 10000)
++            fprintf(stderr, "[FRAMESPAN] hit $%06X frame %u -> %u (+%u) cycles=+%llu vblank %d->%d\\n",
++                    pc, frame_before, frame_sn->frames, frame_sn->frames - frame_before,
++                    (unsigned long long)elapsed, (int)vb_before, (int)frame_sn->inVblank);
+     }
+-    s_intercept_hits++;
+-    return true;
++    s_timed_depth--;
++    return finish_native_return(c, e->is_long);
+ }
+ 
+ void recomp_timed_recomp_enable(void)  { g_cpuRecompHook = timed_recomp_hook; }
+diff --git a/tools/autogen.py b/tools/autogen.py
+index 8bcd645..135a232 100644
+--- a/tools/autogen.py
++++ b/tools/autogen.py
+@@ -91,6 +91,53 @@ def push_size(ins, m8, x8):
+     return 0
+ 
+ 
++WIDTH_AGNOSTIC = {"JSL", "JSR", "JMP", "JML", "RTS", "RTL", "RTI", "REP", "SEP",
++                  "PHP", "PLP", "PHA", "PLA", "PHX", "PLX", "PHY", "PLY",
++                  "PHB", "PLB", "PHK", "PHD", "PLD", "PEA", "PER", "PEI",
++                  "CLC", "SEC", "CLI", "SEI", "CLD", "SED", "CLV", "NOP"}
++
++
++def width_merge_safe(data, bank, pc, m8a, x8a, m8b, x8b, limit=64):
++    """True if two paths reaching pc with different M/X widths can share code.
++
++    Safe when the instruction at pc forces both flags to the same value (REP/SEP
++    #$30), or when the remaining suffix is width-agnostic up to its return.
++    """
++    ma, xa, mb, xb, p = m8a, x8a, m8b, x8b, pc
++    for _ in range(limit):
++        ia = decode_one(data, bank, p, ma, xa)
++        ib = decode_one(data, bank, p, mb, xb)
++        if (ia["name"], ia["mode"], ia["val"], ia["total"]) != \
++           (ib["name"], ib["mode"], ib["val"], ib["total"]):
++            return False
++        n, mode = ia["name"], ia["mode"]
++        if (ma, xa) != (mb, xb) and n not in WIDTH_AGNOSTIC and n not in BRANCH and n not in ("BRA", "BRL"):
++            return False
++        if n in RETURNS:
++            return True
++        if n in ("JML", "JMP") and mode in ("long", "ind", "indl", "abxi"):
++            return True
++        if n == "JMP" and mode == "abs":
++            p = ia["val"]
++            continue
++        if n in ("BRA", "BRL"):
++            p = ia["target"]
++            continue
++        if n in BRANCH:
++            return False
++        nxt = (p + ia["total"]) & 0xFFFF
++        if n == "REP":
++            ma, xa = ma and not (ia["val"] & 0x20), xa and not (ia["val"] & 0x10)
++            mb, xb = mb and not (ia["val"] & 0x20), xb and not (ia["val"] & 0x10)
++        elif n == "SEP":
++            ma, xa = ma or bool(ia["val"] & 0x20), xa or bool(ia["val"] & 0x10)
++            mb, xb = mb or bool(ia["val"] & 0x20), xb or bool(ia["val"] & 0x10)
++        if (ma, xa) == (mb, xb):
++            return True
++        p = nxt
++    return False
++
++
+ def decode(data, bank, addr, P, limit=6000):
+     """Walk every path from the entry. Returns {pc: insn} with per-instruction
+     M/X state, and the set of pcs that need a label."""
+@@ -104,6 +151,10 @@ def decode(data, bank, addr, P, limit=6000):
+         state = (m8, x8, phps, depth)
+         if pc in insns:
+             if insns[pc]["state"] != state:
++                pm8, px8, pphps, pdepth = insns[pc]["state"]
++                if pphps == phps and pdepth == depth and width_merge_safe(
++                        data, bank, pc, pm8, px8, m8, x8):
++                    continue
+                 raise Unsupported(f"${bank:02X}:{pc:04X} reached with two different M/X/stack states")
+             continue
+         if len(insns) >= limit:

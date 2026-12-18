@@ -1,0 +1,727 @@
+/*
+ * Shadowrun native mouse controls.
+ *
+ * The SNES game has no SNES Mouse support; its targeting cursor is driven by
+ * the pad.  This layer keeps the cursor active during field gameplay, steers
+ * it with the host mouse, feeds the hand/interact or weapon cursor mode, and
+ * lets the D-pad move Jake independently by writing his velocity words while
+ * hiding the pad from the game's cursor mover.
+ *
+ * WRAM layout used by the game (offsets in the $7E bank):
+ *   $01E6/$01EA  latched/newly-pressed joypad (bit 15 = B ... bit 0 = R)
+ *   $01F0/$01F2  cursor X/Y, 8.8 fixed point (high byte = screen pixel)
+ *   $01F4        cursor mode: 0 none, $FFFF hand, $FFFE weapon, $FFFD magic
+ *   $0200/$0202  cursor reference origin for the active mode
+ *   $0204        cursor tile DMA request ($FFFF/$FFFE/$FFFD)
+ *   $1D79/$1D7B  weapon/magic targeting flags
+ *   $0CDE       player actor index; X/Y velocity words live at
+ *                $0D3C+index and $0D94+index
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <SDL.h>
+#include "snesrecomp/bus.h"
+#include "snesrecomp/snesrecomp.h"
+#include "snesrecomp/func_table.h"
+#include "snesrecomp/input.h"
+#include "snesrecomp/platform.h"
+
+extern void gen_80DFDE(void);
+extern void gen_80BE3D(void);
+extern void gen_80BC8E(void);
+extern void gen_80DF35(void);
+extern void gen_80DE91(void);
+extern void gen_80A912(void);
+extern void gen_80C03B(void);
+extern void gen_81AC79(void);
+extern void gen_81AC6B(void);
+extern void gen_81AC85(void);
+extern void gen_81AC7F(void);
+extern void snesrecomp_write_vram(uint16_t word_addr, uint16_t value);
+
+static uint64_t s_frame;
+static uint64_t s_last_gameplay_frame;
+static bool     s_have_gameplay_frame;
+static bool     s_weapon_mode;
+static bool     s_was_moving;
+static bool     s_weapon_anim_pending;
+static bool     s_idle_anim_pending;
+static uint16_t s_weapon_anim_value;
+static bool     s_suppress_left;
+static bool     s_was_enabled;
+static uint16_t s_move_bits;
+static int      s_menu_wheel_queue;
+static int      s_menu_wheel_hold;
+static int      s_menu_wheel_gap;
+static uint16_t s_menu_wheel_btn;
+static int      s_menu_select_hold;
+static int      s_menu_select_gap;
+static int      s_menu_back_hold;
+static int      s_menu_back_gap;
+static int      s_quickcast_queue;
+static int      s_quickcast_hold;
+static int      s_quickcast_gap;
+static bool     s_start_menu_seen;
+static int      s_wide_cursor_x = 176;
+static int      s_wide_cursor_y = 112;
+
+static uint16_t wread16(const uint8_t *w, uint32_t a) {
+    return (uint16_t)(w[a] | ((uint16_t)w[a + 1] << 8));
+}
+
+/* $01F4 is only a live cursor when it holds one of the three cursor modes;
+ * outside field play the address can contain untouched garbage (e.g. $5555),
+ * which must not keep the mouse layer in "gameplay" mode over menus. */
+static bool cursor_mode_active(uint16_t mode) {
+    return mode == 0xFFFFu || mode == 0xFFFEu || mode == 0xFFFDu;
+}
+
+/* True when the field cursor/input layer should stay live.  The field input
+ * script ($80DFDE) pauses during scripted actions such as weapon firing; keep
+ * the aiming cursor alive through that pause.  In hand mode, however, a paused
+ * field script means a menu/dialogue/context menu is up, so the cursor must not
+ * keep the layer in field mode.  Pressing Start explicitly marks the status
+ * menu even while aiming. */
+static bool field_layer_active(uint16_t cur_mode) {
+    if (!s_have_gameplay_frame) return false;
+    if ((s_frame - s_last_gameplay_frame) <= 4) return true;
+    if (cur_mode != 0xFFFE && cur_mode != 0xFFFD) return false;
+    if (s_start_menu_seen) return false;
+    return (s_frame - s_last_gameplay_frame) <= 120;
+}
+
+static bool mouse_gameplay_active(void) {
+    if (!platform_mouse_input_enabled() || platform_is_headless()) return false;
+    if (!s_have_gameplay_frame) return false;
+    uint8_t *w = bus_get_wram();
+    uint16_t mode = w ? wread16(w, 0x01F4) : 0;
+    if (!cursor_mode_active(mode)) mode = 0;
+    return field_layer_active(mode);
+}
+
+static void wwrite16(uint8_t *w, uint32_t a, uint16_t v) {
+    w[a] = (uint8_t)(v & 0xFF);
+    w[a + 1] = (uint8_t)(v >> 8);
+}
+
+static bool begin_weapon_mode(uint8_t *w) {
+    /* The game's own A-button path only enters weapon mode when a weapon is
+     * equipped ($7E3C31 is non-negative). */
+    if (wread16(w, 0x3C31) & 0x8000u) return false;
+
+    /* Mirror $80E043's full setup: $80BC50 cursor mode/origin/tile, plus the
+     * weapon animation state it derives from $7E3C34 and initializes through
+     * $80A912.  Skipping that animation setup corrupts Jake's frame data as
+     * soon as the weapon fires. */
+    wwrite16(w, 0x01F4, 0xFFFE);
+    wwrite16(w, 0x0200, 0x05E4);
+    wwrite16(w, 0x0202, 0x0BE8);
+    wwrite16(w, 0x0204, 0xFFFE);
+    wwrite16(w, 0x01D79, 0xFFFF);
+    wwrite16(w, 0x01D7B, 0x0000);
+
+    uint16_t v = (uint16_t)(wread16(w, 0x3C34) & 0x00FFu);
+    uint16_t anim = (v < 7) ? 4 : 7;
+    wwrite16(w, 0x0002, anim);
+    wwrite16(w, 0x01D85, (uint16_t)(anim + 1));
+    /* Mark the actor idle so resuming movement after aiming runs $80DE91's
+     * idle->run animation transition instead of sliding in the aim frame. */
+    wwrite16(w, 0x01D77, 0xFFFF);
+    s_weapon_anim_pending = true;
+    s_idle_anim_pending = false;
+    s_weapon_anim_value = anim;
+    s_was_moving = false;
+    return true;
+}
+
+static void begin_hand_mode(uint8_t *w, bool reset_animation) {
+    wwrite16(w, 0x01F4, 0xFFFF);
+    wwrite16(w, 0x0200, 0x0600);
+    wwrite16(w, 0x0202, 0x0C00);
+    wwrite16(w, 0x0204, 0xFFFF);
+    wwrite16(w, 0x01D79, 0x0000);
+    wwrite16(w, 0x01D7B, 0x0000);
+    /* The game's B / L / R cancel path clears $01F4 and calls $80A912 with
+     * idle animation 0.  Re-entering hand mode from that reset must mark the
+     * idle->run transition pending, or $80DE91 will keep moving Jake while
+     * leaving the idle frame displayed (sliding until he fully stops). */
+    wwrite16(w, 0x01D77, 0xFFFF);
+    if (reset_animation) {
+        wwrite16(w, 0x0002, 0x0000);
+        s_idle_anim_pending = true;
+        s_weapon_anim_pending = false;
+    }
+}
+
+static void set_game_dpad(uint16_t bits) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    uint16_t pad = wread16(w, 0x01E6);
+    pad = (uint16_t)((pad & 0xF0FFu) | (bits & 0x0F00u));
+    wwrite16(w, 0x01E6, pad);
+}
+
+static bool mask_has_movement(uint16_t mask) {
+    bool up    = (mask & (1u << SNES_BTN_IDX_UP)) != 0;
+    bool down  = (mask & (1u << SNES_BTN_IDX_DOWN)) != 0;
+    bool left  = (mask & (1u << SNES_BTN_IDX_LEFT)) != 0;
+    bool right = (mask & (1u << SNES_BTN_IDX_RIGHT)) != 0;
+    return (right != left) || (down != up);
+}
+
+/* Upload the active cursor graphic directly into its reserved VRAM tiles.
+ * $80C03B normally does this through DMA, which also changes VMADD/VMAIN and
+ * DMA channel 0.  Issuing that every frame can corrupt a scripted map loader
+ * that is writing VRAM across frame boundaries, so refresh the reserved
+ * cursor words directly and leave all PPU transfer state untouched. */
+static void refresh_cursor_tile(uint8_t *w) {
+    uint16_t mode = wread16(w, 0x01F4);
+    if (!cursor_mode_active(mode)) return;
+
+    uint16_t src;
+    if (mode == 0xFFFE) src = 0xFB8A;      /* weapon */
+    else if (mode == 0xFFFD) src = 0xFC8A; /* magic */
+    else src = 0xFC0A;                     /* hand */
+
+    for (int i = 0; i < 64; i += 2) {
+        uint16_t lo = bus_read8(0x8D, (uint16_t)(src + i));
+        uint16_t hi = bus_read8(0x8D, (uint16_t)(src + i + 1));
+        snesrecomp_write_vram((uint16_t)(i >> 1), (uint16_t)(lo | (hi << 8)));
+
+        lo = bus_read8(0x8D, (uint16_t)(src + 64 + i));
+        hi = bus_read8(0x8D, (uint16_t)(src + 64 + i + 1));
+        snesrecomp_write_vram((uint16_t)(0x100 + (i >> 1)),
+                              (uint16_t)(lo | (hi << 8)));
+    }
+}
+
+static void update_cursor_from_mouse(uint8_t *w) {
+    int mx, my;
+    if (!platform_mouse_to_snes(&mx, &my)) return;
+    bool wide = snesrecomp_wide_view_enabled();
+    /* Lift the sprite hotspot slightly so the visible cursor sits under the
+     * pointer, matching the in-game cursor sprite's pixel layout. */
+    int logical_x = mx - 5;
+    int y = my - 4;
+    if (logical_x < 0) logical_x = 0;
+    if (logical_x > (wide ? 351 : 255)) logical_x = wide ? 351 : 255;
+    if (y < 3) y = 3;
+    if (y > 223) y = 223;
+    s_wide_cursor_x = logical_x;
+    s_wide_cursor_y = y;
+
+    /* The game's own cursor storage is an 8.8 fixed-point 0..255 coordinate.
+     * Keep that native coordinate clamped for game logic/targeting; the OAM
+     * cursor is overridden below with the full wide logical coordinate. */
+    int native_x = wide ? (logical_x - 48) : logical_x;
+    if (native_x < 0) native_x = 0;
+    if (native_x > 255) native_x = 255;
+    wwrite16(w, 0x01F0, (uint16_t)(native_x << 8));
+    wwrite16(w, 0x01F2, (uint16_t)(y << 8));
+}
+
+/* Encode a logical cursor X into the PPU's 9-bit wide-sprite mapping. */
+static uint16_t encode_cursor_oam_x(int logical_x) {
+    if (logical_x < 0) logical_x = 0;
+    if (logical_x > 351) logical_x = 351;
+    if (logical_x < 48) return (uint16_t)(256 + logical_x);
+    if (logical_x < 304) return (uint16_t)(logical_x - 48);
+    return (uint16_t)logical_x;
+}
+
+/* Target highlight: clone OBJ palette 0 into an unused OBJ palette with a red
+ * tint, then point the cursor OAM entry at that palette while a valid target is
+ * under the crosshair.  Palette 0 is shared by actors, so it must stay intact. */
+#define SR_CGRAM_OBJ_BASE 0x80u
+static int s_red_palette = -1;
+
+static void cgram_write(uint16_t addr, uint16_t color) {
+    bus_write8(0, 0x2121, (uint8_t)addr);
+    bus_write8(0, 0x2122, (uint8_t)(color & 0xFF));
+    bus_write8(0, 0x2122, (uint8_t)(color >> 8));
+}
+
+static uint16_t cgram_read(uint16_t addr) {
+    bus_write8(0, 0x2121, (uint8_t)addr);
+    uint8_t lo = bus_read8(0, 0x213B);
+    uint8_t hi = bus_read8(0, 0x213B);
+    return (uint16_t)(lo | ((uint16_t)(hi & 0x7F) << 8));
+}
+
+static uint16_t red_tint(uint16_t color) {
+    int r = color & 0x1F;
+    int g = (color >> 5) & 0x1F;
+    int b = (color >> 10) & 0x1F;
+    int lum = (r * 2 + g * 4 + b) / 7;
+    if ((r | g | b) && lum < 2) lum = 2;
+    return (uint16_t)lum; /* pure red ramp, R in bits 0-4 */
+}
+
+static bool sprite_palette_free(int pal) {
+    uint16_t base = (uint16_t)(SR_CGRAM_OBJ_BASE + pal * 16);
+    for (int i = 1; i < 16; i++) {
+        if (cgram_read((uint16_t)(base + i)) != 0) return false;
+    }
+    return true;
+}
+
+static int find_free_sprite_palette(void) {
+    for (int pal = 7; pal >= 1; pal--) {
+        if (sprite_palette_free(pal)) return pal;
+    }
+    return -1;
+}
+
+static void apply_red_palette(int pal) {
+    uint16_t dst = (uint16_t)(SR_CGRAM_OBJ_BASE + pal * 16);
+    for (int i = 1; i < 16; i++) {
+        uint16_t src_color = cgram_read((uint16_t)(SR_CGRAM_OBJ_BASE + i));
+        cgram_write((uint16_t)(dst + i), red_tint(src_color));
+    }
+}
+
+static void clear_red_palette(void) {
+    if (s_red_palette <= 0) return;
+    uint16_t base = (uint16_t)(SR_CGRAM_OBJ_BASE + s_red_palette * 16);
+    for (int i = 1; i < 16; i++) cgram_write((uint16_t)(base + i), 0);
+    s_red_palette = -1;
+}
+
+static void set_player_velocity(uint8_t *w, int dx, int dy) {
+    uint16_t idx = wread16(w, 0x0CDE);
+    if (idx >= 0x1000) return; /* no player / invalid actor index */
+
+    int vx = 0, vy = 0;
+    if (dx > 0 && dy == 0)      { vx = -3; vy =  3; }
+    else if (dx < 0 && dy == 0) { vx =  3; vy = -3; }
+    else if (dx == 0 && dy > 0) { vx = -3; vy = -3; }
+    else if (dx == 0 && dy < 0) { vx =  3; vy =  3; }
+    else if (dx > 0 && dy > 0)  { vx = -4; vy =  0; }
+    else if (dx < 0 && dy > 0)  { vx =  0; vy = -4; }
+    else if (dx > 0 && dy < 0)  { vx =  0; vy =  4; }
+    else if (dx < 0 && dy < 0)  { vx =  4; vy =  0; }
+
+    uint32_t xa = 0x0D3C + idx;
+    uint32_t ya = 0x0D94 + idx;
+    if (xa + 1 >= 0x2000 || ya + 1 >= 0x2000) return;
+    wwrite16(w, xa, (uint16_t)(int16_t)vx);
+    wwrite16(w, ya, (uint16_t)(int16_t)vy);
+}
+
+/* Translate host wheel/left/right gestures into SNES menu navigation when a
+ * game menu (not the field cursor) is active.  Shadowrun's script menus treat
+ * B/A/X/Y/Start as confirm/select and Select as back/cancel; the wheel drives
+ * D-pad up/down. Pulses are held for two frames with a release gap so the
+ * game's edge-triggered menu code reliably sees each step. */
+static void menu_mouse_override(uint16_t *mask, bool menu, bool left_new,
+                                bool right_new, int wheel) {
+    if (!menu) {
+        s_menu_wheel_queue = 0;
+        s_menu_wheel_hold = 0;
+        s_menu_wheel_gap = 0;
+        s_menu_select_hold = 0;
+        s_menu_select_gap = 0;
+        s_menu_back_hold = 0;
+        s_menu_back_gap = 0;
+        return;
+    }
+    s_menu_wheel_queue += wheel;
+    if (s_menu_wheel_queue > 16) s_menu_wheel_queue = 16;
+    if (s_menu_wheel_queue < -16) s_menu_wheel_queue = -16;
+
+    uint16_t add = 0;
+    if (s_menu_wheel_hold > 0) {
+        add |= s_menu_wheel_btn;
+        s_menu_wheel_hold--;
+        if (s_menu_wheel_hold == 0) s_menu_wheel_gap = 1;
+    } else if (s_menu_wheel_gap > 0) {
+        s_menu_wheel_gap--;
+    } else if (s_menu_wheel_queue != 0) {
+        int dir = s_menu_wheel_queue > 0 ? 1 : -1;
+        s_menu_wheel_queue -= dir;
+        s_menu_wheel_btn = (uint16_t)(1u << (dir > 0 ? SNES_BTN_IDX_UP
+                                                     : SNES_BTN_IDX_DOWN));
+        s_menu_wheel_hold = 1;
+        add |= s_menu_wheel_btn;
+    }
+
+    if (left_new && s_menu_select_hold == 0 && s_menu_select_gap == 0)
+        s_menu_select_hold = 2;
+    if (s_menu_select_hold > 0) {
+        add |= (uint16_t)(1u << SNES_BTN_IDX_B);
+        s_menu_select_hold--;
+        if (s_menu_select_hold == 0) s_menu_select_gap = 1;
+    } else if (s_menu_select_gap > 0) {
+        s_menu_select_gap--;
+    }
+
+    if (right_new && s_menu_back_hold == 0 && s_menu_back_gap == 0)
+        s_menu_back_hold = 2;
+    if (s_menu_back_hold > 0) {
+        add |= (uint16_t)(1u << SNES_BTN_IDX_SELECT);
+        s_menu_back_hold--;
+        if (s_menu_back_hold == 0) s_menu_back_gap = 1;
+    } else if (s_menu_back_gap > 0) {
+        s_menu_back_gap--;
+    }
+    *mask |= add;
+}
+
+/* Called by the Shadowrun pad filter in recomp_input_update().  Mask bits are
+ * in SNES_BTN_IDX order (bit 0=B ... bit 11=R). */
+void sr_input_override(uint16_t *mask) {
+    s_frame++;
+    if (platform_is_headless()) {
+        return;
+    }
+
+    uint32_t mouse_buttons = SDL_GetMouseState(NULL, NULL);
+    bool left_down  = (mouse_buttons & SDL_BUTTON_LMASK) != 0;
+    bool left_new   = platform_mouse_left_take() > 0;
+    bool right_new  = platform_mouse_right_take() > 0;
+    int wheel       = platform_mouse_wheel_take();
+
+    /* Field gameplay is identified by $80DFDE being invoked by the script
+     * engine.  The command can be suspended for scripted actions (firing), so
+     * an active field cursor also keeps the mouse layer live.  In menus the
+     * field script is suspended and the cursor is hidden, so !gameplay means a
+     * game menu/dialogue is up. */
+    uint8_t *wram = bus_get_wram();
+    uint16_t cur_mode = wram ? wread16(wram, 0x01F4) : 0;
+    if (!cursor_mode_active(cur_mode)) cur_mode = 0;
+    bool field_input_live = s_have_gameplay_frame &&
+                            (s_frame - s_last_gameplay_frame) <= 4;
+    bool start_held = (*mask & (uint16_t)(1u << SNES_BTN_IDX_START)) != 0;
+    if (field_input_live) {
+        if (start_held) s_start_menu_seen = true;
+        else s_start_menu_seen = false;
+    }
+    bool gameplay = field_input_live || (wram && cur_mode != 0 &&
+                                         field_layer_active(cur_mode));
+    if (!gameplay && wram && cur_mode != 0) {
+        /* Moving from field into a menu/dialogue: hide the stale mouse cursor
+         * so the game's own menu rendering/input is clean.  Returning to field
+         * play re-creates the hand cursor from $80DFDE. */
+        wwrite16(wram, 0x01F4, 0x0000);
+        wwrite16(wram, 0x01D79, 0x0000);
+        wwrite16(wram, 0x01D7B, 0x0000);
+        cur_mode = 0;
+    }
+    if (!platform_mouse_input_enabled()) {
+        if (s_was_enabled) {
+            if (wram) {
+                uint16_t mode = wread16(wram, 0x01F4);
+                if (mode == 0xFFFF || mode == 0xFFFE) {
+                    wwrite16(wram, 0x01F4, 0x0000);
+                    wwrite16(wram, 0x01D79, 0x0000);
+                    wwrite16(wram, 0x01D7B, 0x0000);
+                }
+            }
+        }
+        SDL_ShowCursor(SDL_ENABLE);
+        s_was_enabled = false;
+        s_weapon_mode = false;
+        s_was_moving = false;
+        s_weapon_anim_pending = false;
+        s_idle_anim_pending = false;
+        s_suppress_left = false;
+        s_move_bits = 0;
+        s_quickcast_queue = 0;
+        s_quickcast_hold = 0;
+        s_quickcast_gap = 0;
+        menu_mouse_override(mask, !gameplay, left_new, right_new, wheel);
+        return;
+    }
+    s_was_enabled = true;
+
+    /* Hide the OS pointer while the game cursor is under mouse control.  The
+     * launcher/pause menu explicitly restores it before its own input loop. */
+    SDL_ShowCursor(gameplay ? SDL_DISABLE : SDL_ENABLE);
+    uint8_t *w = gameplay ? wram : NULL;
+    if (w) {
+        if (cur_mode == 0xFFFE) s_weapon_mode = true;
+        else if (cur_mode == 0xFFFF || cur_mode == 0xFFFD) s_weapon_mode = false;
+    }
+
+    bool move_held = mask_has_movement(*mask);
+    if (gameplay && w) {
+        if (cur_mode == 0) {
+            /* The game deactivated the cursor.  During a weapon shot this is
+             * the expected post-shot exit; don't force weapon mode back on. */
+            bool was_weapon = s_weapon_mode;
+            s_weapon_mode = false;
+            if (was_weapon && left_down) s_suppress_left = true;
+            begin_hand_mode(w, was_weapon && !move_held);
+            cur_mode = 0xFFFF;
+        }
+        if (right_new) {
+            if (s_weapon_mode) {
+                s_weapon_mode = false;
+                if (left_down) s_suppress_left = true;
+                /* If the D-pad is still held, let $80DE91 resume the run
+                 * animation directly instead of resetting to idle first. */
+                begin_hand_mode(w, !move_held);
+                cur_mode = 0xFFFF;
+            } else if (begin_weapon_mode(w)) {
+                s_weapon_mode = true;
+                cur_mode = 0xFFFE;
+            }
+        }
+    } else {
+        s_suppress_left = false;
+    }
+
+    if (!left_down) s_suppress_left = false;
+    /* Left click is the SNES A button (Select / Confirm / Fire).  In hand
+     * cursor mode the game's hand/action-glove confirm is the B button, so
+     * also send B there: that is what opens/uses the object under the mouse
+     * (A alone would only cancel the hand cursor). */
+    if (gameplay && left_down && !s_suppress_left) {
+        *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
+        if (!s_weapon_mode && cur_mode == 0xFFFF) {
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+        }
+    }
+    /* Field gameplay: the wheel quick-casts the currently selected magic,
+     * matching a pulse of the SNES Y button (the physical controller X button
+     * in the default Xbox-style mapping). Menus use the wheel for scrolling
+     * below. Hold for two frames with a release gap so the game's
+     * edge-triggered cast handler sees each notch once. */
+    if (gameplay && w) {
+        int steps = wheel > 0 ? wheel : -wheel;
+        if (steps > 0) {
+            s_quickcast_queue += steps;
+            if (s_quickcast_queue > 8) s_quickcast_queue = 8;
+        }
+        if (s_quickcast_hold > 0) {
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
+            s_quickcast_hold--;
+            if (s_quickcast_hold == 0) s_quickcast_gap = 1;
+        } else if (s_quickcast_gap > 0) {
+            s_quickcast_gap--;
+        } else if (s_quickcast_queue > 0) {
+            s_quickcast_queue--;
+            s_quickcast_hold = 1;
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
+        }
+    } else {
+        s_quickcast_queue = 0;
+        s_quickcast_hold = 0;
+        s_quickcast_gap = 0;
+    }
+    menu_mouse_override(mask, !gameplay, left_new, right_new, wheel);
+    if (!gameplay || !w) return;
+
+    update_cursor_from_mouse(w);
+
+    /* Keep the cursor graphics in sync even if the game overwrites VRAM tile
+     * 0 during scene/tile loading.  This is done by the NMI wrapper's direct
+     * VRAM refresh, not by re-requesting $80C03B's DMA. */
+
+    /* D-pad moves Jake independently of the cursor in hand/interact mode.
+     * While the weapon cursor is active he braces to aim and stands still,
+     * so suppress both the movement velocity and the D-pad bits the game
+     * sees.  The game's own movement routine consumes these bits in
+     * sr_df35_wrapper(); $80BE3D is bypassed below to stop cursor movement. */
+    bool up    = (*mask & (1u << SNES_BTN_IDX_UP)) != 0;
+    bool down  = (*mask & (1u << SNES_BTN_IDX_DOWN)) != 0;
+    bool left  = (*mask & (1u << SNES_BTN_IDX_LEFT)) != 0;
+    bool right = (*mask & (1u << SNES_BTN_IDX_RIGHT)) != 0;
+    int dx = (right && !left) ? 1 : ((left && !right) ? -1 : 0);
+    int dy = (down && !up) ? 1 : ((up && !down) ? -1 : 0);
+    if (s_weapon_mode) {
+        up = down = left = right = false;
+        dx = dy = 0;
+    }
+    set_player_velocity(w, dx, dy);
+
+    s_move_bits = 0;
+    if (dx > 0)      s_move_bits |= 0x0100;
+    else if (dx < 0) s_move_bits |= 0x0200;
+    if (dy > 0)      s_move_bits |= 0x0400;
+    else if (dy < 0) s_move_bits |= 0x0800;
+
+    /* When the pad is released, make sure the latched game copy also drops
+     * the D-pad bits; otherwise the one-frame joypad latency can make the
+     * idle transition look like another movement frame. */
+    if (!s_move_bits) {
+        *mask &= (uint16_t)~((1u << SNES_BTN_IDX_UP) |
+                             (1u << SNES_BTN_IDX_DOWN) |
+                             (1u << SNES_BTN_IDX_LEFT) |
+                             (1u << SNES_BTN_IDX_RIGHT));
+    }
+}
+
+/* Cursor update: normally $80BE3D moves the cursor with the D-pad and clears
+ * the target while the pad is held.  In mouse mode the cursor is already at
+ * the host pointer, so run only the game's target scan. */
+static void sr_be3d_wrapper(void) {
+    if (mouse_gameplay_active()) {
+        uint8_t *w = bus_get_wram();
+        if (w && cursor_mode_active(wread16(w, 0x01F4))) {
+            /* $80BC8E detects the target under the cursor, but $80BE08 also
+             * drags the cursor toward an already-tracked enemy (the original
+             * lock-on behavior).  Keep the target for firing/UI, then put the
+             * cursor back under the mouse so aiming has no lock-on pull. */
+            uint16_t cx = wread16(w, 0x01F0);
+            uint16_t cy = wread16(w, 0x01F2);
+            /* The original $80BE3D skips target scanning while moving to
+             * stay within the frame's CPU budget.  Keep scanning active for
+             * mouse play, but pause the emulated clock for this extra scan so
+             * it cannot steal frame time and cause stutter. */
+            if (s_move_bits) recomp_clock_pause();
+            gen_80BC8E();
+            if (s_move_bits) recomp_clock_resume();
+            wwrite16(w, 0x01F0, cx);
+            wwrite16(w, 0x01F2, cy);
+            return;
+        }
+    }
+    gen_80BE3D();
+}
+
+/* NMI cursor draw: reassert the mouse position just before $80C03B emits the
+ * OAM cursor, so a one-frame target-lock correction can never make the visible
+ * pointer jump even if the main-thread scan was interrupted at a frame edge. */
+static void sr_c03b_wrapper(void) {
+    int red_pal = -1;
+    bool active = mouse_gameplay_active();
+    if (active) {
+        uint8_t *w = bus_get_wram();
+        if (w) {
+            uint16_t mode = wread16(w, 0x01F4);
+            if (cursor_mode_active(mode)) {
+                update_cursor_from_mouse(w);
+                refresh_cursor_tile(w);
+            }
+            bool crosshair = (mode == 0xFFFE || mode == 0xFFFD);
+            bool target_valid = (wread16(w, 0x01F6) & 0x8000u) == 0;
+            if (crosshair && target_valid) {
+                if (s_red_palette < 0)
+                    s_red_palette = find_free_sprite_palette();
+                if (s_red_palette > 0) {
+                    apply_red_palette(s_red_palette);
+                    red_pal = s_red_palette;
+                }
+            } else {
+                clear_red_palette();
+            }
+        } else {
+            clear_red_palette();
+        }
+    } else {
+        clear_red_palette();
+    }
+    gen_80C03B();
+    if (active && snesrecomp_wide_view_enabled()) {
+        uint8_t *w = bus_get_wram();
+        if (w && cursor_mode_active(wread16(w, 0x01F4))) {
+            uint16_t raw = encode_cursor_oam_x(s_wide_cursor_x);
+            snesrecomp_set_sprite0_oam_x((uint8_t)(raw & 0xFFu),
+                                         (raw & 0x100u) != 0);
+        }
+    }
+    if (red_pal > 0) {
+        /* Rewrite just the cursor's OAM attribute byte with the alternate
+         * palette.  $80C03B leaves the cursor at OAM word 0 (x/y, tile/attr). */
+        bus_write8(0, 0x2102, 1);
+        bus_write8(0, 0x2104, 0);
+        bus_write8(0, 0x2104, (uint8_t)(0x30 | (red_pal << 1)));
+    }
+}
+
+/* Active-cursor character update: use the game's normal movement routine so
+ * Jake keeps his run animation and facing.  On the release frame, run one
+ * zero-pad movement pass to put him into the idle animation; subsequent idle
+ * frames face the mouse cursor via the original path. */
+static void sr_df35_wrapper(void) {
+    if (mouse_gameplay_active()) {
+        /* Movement takes precedence over a queued idle reset (e.g. exiting
+         * aim mode while a direction is still held). */
+        if (s_idle_anim_pending && s_move_bits) s_idle_anim_pending = false;
+        if (s_weapon_anim_pending || s_idle_anim_pending) {
+            uint8_t *w = bus_get_wram();
+            if (w) {
+                wwrite16(w, 0x0000, wread16(w, 0x0CDE));
+                if (s_weapon_anim_pending) {
+                    wwrite16(w, 0x0002, s_weapon_anim_value);
+                    s_weapon_anim_pending = false;
+                } else {
+                    wwrite16(w, 0x0002, 0x0000);
+                    s_idle_anim_pending = false;
+                }
+                gen_80A912();
+                return;
+            }
+        }
+        if (s_weapon_mode) {
+            /* Aiming/firing stance: stop any run and face the cursor. */
+            if (s_was_moving) {
+                s_was_moving = false;
+                set_game_dpad(0);
+                gen_80DE91();
+            } else {
+                gen_80DF35();
+            }
+        } else if (s_move_bits) {
+            s_was_moving = true;
+            /* $01E6 lags the host pad by one NMI.  Make the movement routine
+             * consume this frame's real D-pad state, not the stale copy. */
+            set_game_dpad(s_move_bits);
+            gen_80DE91();
+        } else if (s_was_moving) {
+            s_was_moving = false;
+            set_game_dpad(0);
+            gen_80DE91();
+        } else {
+            gen_80DF35();
+        }
+    } else {
+        gen_80DF35();
+    }
+}
+
+/* $81AC79 is the "wait for NMI/VRAM upload to clear $0212" loop used by
+ * target-name update work.  When the clock is paused for the extra moving
+ * target scan, actually spinning here would hang because no NMI can run;
+ * returning immediately queues the upload for the next normal vblank. */
+static void sr_81ac79_wrapper(void) {
+    if (recomp_clock_paused()) return;
+    gen_81AC79();
+}
+
+static void sr_81ac6b_wrapper(void) {
+    if (recomp_clock_paused()) return;
+    gen_81AC6B();
+}
+
+static void sr_81ac85_wrapper(void) {
+    if (recomp_clock_paused()) return;
+    gen_81AC85();
+}
+
+static void sr_81ac7f_wrapper(void) {
+    if (recomp_clock_paused()) return;
+    gen_81AC7F();
+}
+
+/* Wrapper around the gameplay input script command ($80DFDE): note that field
+ * control is live, then run the original routine. */
+static void sr_gameplay_wrapper(void) {
+    if (!platform_is_headless()) {
+        s_last_gameplay_frame = s_frame;
+        s_have_gameplay_frame = true;
+    }
+    gen_80DFDE();
+}
+
+void sr_mouse_register(void) {
+    func_table_register(0x80DFDEu, sr_gameplay_wrapper);
+    func_table_register(0x80BE3Du, sr_be3d_wrapper);
+    func_table_register(0x80DF35u, sr_df35_wrapper);
+    func_table_register(0x80C03Bu, sr_c03b_wrapper);
+    func_table_register(0x81AC79u, sr_81ac79_wrapper);
+    func_table_register(0x81AC6Bu, sr_81ac6b_wrapper);
+    func_table_register(0x81AC85u, sr_81ac85_wrapper);
+    func_table_register(0x81AC7Fu, sr_81ac7f_wrapper);
+}

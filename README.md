@@ -1,1 +1,300 @@
-# Shadowrun-SNES-C
+# Shadowrun (USA) SNES — Native Decomp / Port
+
+This project decompiles and reimplements the SNES game *Shadowrun (USA)* as a native C
+port built on the vendored `snesrecomp` toolkit (`third_party/snesrecomp`).
+
+The ROM `Shadowrun (USA).sfc` is required locally and is not committed. The
+optional enhanced soundtrack and launcher artwork under `enhanced/` are also
+not included in the public repository; place your own copies there to enable
+those features.
+
+## Supported target: strict native build
+
+**Only the strict native version is supported for ongoing work.**
+
+- Build and verify everything:
+
+  ```bash
+  bash tools/phase9_native.sh
+  ```
+
+  This regenerates the lifted routines (`work/gen/game_gen_native.c`), the flat native
+  script VM (`work/gen/vm_gen.c`), the registration table, and `build/srrun_native`, then
+  verifies strict native framebuffer parity (zero interpreter fallback) across all
+  scripted scenarios:
+
+  | Scenario | Frames |
+  |---|---:|
+  | `boot_to_gameplay` | 5,800 |
+  | `boot_to_newgame` | 3,000 |
+  | `title_cursor_down` | 2,400 |
+  | `gameplay_extended` | 10,000 |
+  | `gameplay_fuzz2` | 14,000 |
+
+- Play the native build (windowed, launcher + pause menu, keyboard/gamepad input):
+
+  ```bash
+  bash tools/play_native.sh
+  ```
+
+  or directly:
+
+  ```bash
+  ./build/srrun_native --rom "Shadowrun (USA).sfc" --frames 0 --native
+  ```
+
+  Save slots live in the per-user save directory instead of the game folder:
+  on Linux `$XDG_DATA_HOME/shadowrun-native/saves` (default
+  `~/.local/share/shadowrun-native/saves`; on Windows
+  `%APPDATA%/ShadowrunNative/saves`). Override it with `SHADOWRUN_SAVE_DIR`.
+  Existing `savestates/` files are copied into the new directory on first
+  launch. Each slot has `slot_01..10` free slots plus `quick_01..03` rotating
+  quick-save slots, each with `.state`, `.png`, and `_thumb.bmp`. The previous
+  copy of every slot is kept in the save directory's `backups/` subfolder (for
+  example `slot_02.state.bak`); saves are written atomically and loading a
+  missing or corrupt primary state automatically falls back to that backup.
+  Headless / scripted verification runs keep the local `savestates/` folder
+  unless `SHADOWRUN_SAVE_DIR` is set. **F5** quick-saves to the next cycling
+  quick slot (1 → 2 → 3 → 1); **F9** loads
+  the most recently written quick save, with a confirmation message shown in
+  the bottom-left of the game view. All three quick slots appear at the top of
+  the Save Game / Load Game browser alongside the ten free slots. Quick slots
+  are managed only by F5 and cannot be manually overwritten from Save Game; the
+  Save Game selector starts on `SLOT 01`, while Load Game can load any quick
+  slot.
+  The launcher uses the artwork in `enhanced/Launcher Logo.png` as its main
+  header and streams `enhanced/Launcher Theme` as looping startup-launcher music;
+  it stops when the game starts and does not play in the in-game pause menu.
+  A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
+  startup launcher (click it or press **M**).
+
+  **Enhanced Soundtrack** replaces matched in-game SPC music with the MP3s in
+  `enhanced/Soundtrack/`, selected from **Options → Enhanced Music** (default
+  ON when those files are present; persisted as `enhanced_music=1/0` in
+  `smk_config.ini`). It intercepts the game's SPC command-4 music starts
+  (leaving sound-effect commands alone) and keeps the SPC music sequence
+  running for the driver's cutscene/menu beat-sync signals while muting only
+  the music-owned DSP voices and software-mixing the MP3 in their place; menu
+  and fight sound effects stay audible. Each of the 14 MP3s is matched to the
+  corresponding in-game track:
+  - gameplay bank: 1 `Tenth Street`, 2 `Sleazy Bar`, 3 `Ghouls`, 4
+    `Seems Familiar...`, 5 `The Cage`, 6 `Gunfight`, 7 `Morgue`, 8
+    `The Matrix`, 9 `Funky Conversation`, 10 `Shady Conversation`, 11 `Dead`,
+    12 `Uptown`;
+  - title/ending bank: 2 `Title screen`, 3 `Ending`.
+  The intro `Seattle 2050` track has no enhanced MP3 and keeps the original SPC
+  music. Missing files fall back automatically to the original track, the MP3
+  loop is software-mixed with the live game audio, and loaded save states pick
+  up the matching enhanced track for the current music. Each enhanced MP3 has a
+  per-track normalization gain targeting about `-25.6 LUFS` (EBU R128, the
+  average loudness of the original SPC soundtrack captures), so all enhanced
+  tracks play at a consistent level close to the original game mix; Sleazy Bar
+  and The Cage are intentionally boosted 20% (+1.58 dB) above that target.
+  **MUSIC
+  VOL** scales from that normalized reference. Headless/scripted runs keep
+  original audio so verification baselines stay unchanged.
+  **Options → ENHANCED SOUND** (default ON, persisted as `enhanced_sound=1/0` in
+  `smk_config.ini`) adds a gentle permanent enhancement to the original/default
+  SPC game audio only: a small overall level lift (+1.9 dB) plus a low-shelf
+  bass boost (+3.8 dB around 180 Hz). The enhanced MP3 soundtrack is mixed after
+  this stage, so it is not bass-boosted or double-lifted; SFX and any original
+  SPC music (Enhanced Music off / unmatched tracks) get the enhancement.
+  **Options → MUSIC VOL / SOUND VOL** provide separate 0–100% sliders
+  (persisted as `music_volume=` and `sound_volume=` in `smk_config.ini`).
+  Music volume controls the enhanced MP3s, the original SPC music when Enhanced
+  Music is off or for unmatched tracks, and the startup-launcher theme; Sound
+  volume controls sound effects and cutscene/ambient sounds. In the Options page
+  drag either slider with the mouse or use Left/Right (5% steps).
+  The runtime links no emulator core: SNES WRAM/PPU/DMA/HDMA/APU/input/cartridge
+  behavior is provided by the in-tree `src/native_hw` hardware layer, and only
+  strict `--native` execution is supported (`srrun` rejects the removed
+  emulated/hybrid runtime paths). Older reference binaries and phase docs are
+  historical tooling, not linked into `srrun_native`.
+  **Extracted ROM data** can be created once from the startup launcher's
+  **Extract ROM Data** entry, which opens the system file picker for selecting a
+  `.sfc`/`.smc` image. The entry is only available on the initial standalone
+  launcher; it is grayed out and unusable in the in-game pause menu. Extraction validates the Shadowrun title, strips a
+  512-byte copier header if present, writes 32 KiB bank files to
+  `extracted_data/banks/bank_NN.bin`, and records size/CRC32 in
+  `extracted_data/manifest.ini` (gitignored). Once present, the runtime prefers
+  this folder over the ROM file, so a later setup can run without the original
+  `.sfc`; `SMK_USE_ROM=1` forces the raw ROM for diagnostics, and
+  `--rom` may be omitted when extracted data exists.
+  Native save contexts are portable across rebuilds of the same ROM: they store
+  architectural 65816 CPU/hardware state plus symbolic routine/continuation
+  frames keyed by SNES addresses, never host C stacks or ucontext data. A slot
+  created by one build loads in a later, differently linked build. Legacy
+  version-specific slots made before this format are rejected with a clear
+  error.
+
+  **Game speed** can be changed from **Options → Game Speed** using the
+  clickable **1X / 2X / 3X** tiers, or globally with **F1 / F2 / F3**. The
+  bottom-right corner shows a `SPEED NX` badge only while fast-forwarding
+  (2X/3X); enable **Options → Show FPS** to show an `FPS N` badge directly above
+  it, or alone in the corner at 1X. Speed is session-only: it starts at 1X and
+  resets to 1X when the game is started/restarted or a save state is loaded.
+  Headless/scripted runs are unaffected by pacing.
+
+  Default display options are **Window Scale 6**, **Nearest** filtering,
+  **Borderless** display, **STRETCH** aspect, and **Integer Scale ON**.
+
+  **Integer Scale** is available from **Options → Integer Scale** (persisted as
+  `integer_scale=1/0` in `smk_config.ini`). When enabled, the aspect-corrected
+  picture is scaled by the largest whole-number factor that fits the window and
+  centered with black borders instead of being smoothly stretched to fill it;
+  with **Aspect Ratio → STRETCH** the raw 256/352×224 frame dimensions are
+  integer-scaled. If even 1× does not fit, normal aspect fitting is used so the
+  picture is never cropped.
+
+  **Wide View** is available from **Options → Wide View** (persisted as
+  `wide_view=1/0` in `smk_config.ini`). It renders a 352×224 logical viewport
+  (704×448 at the PPU's 2x output): the native 256×224 screen stays centered
+  and the extra world columns on both sides are decoded from the game's WRAM
+  field-map buffers (`$4684` BG0 / `$7684` BG1); fixed HUD/UI layers remain
+  anchored to the centered native viewport. During screen transitions, the
+  original bordered SNES viewport frame and its panel fill are rendered black
+  instead of flashing the native border. Scripted dialogue/choice screens and
+  the Enter/Start status menu keep their native border frames and panel fill
+  in the centered viewport. Wide View is
+  on by default; when disabled, output and verification hashes remain the
+  original 512×478 native mode.
+
+  **Shaders** are available from **Options → Shader** (persisted as
+  `shader=<file>` / `shader=none` in `smk_config.ini`). The drop-down lists GLSL
+  shaders from the `shaders/` folder in the game directory (working directory or
+  beside the executable): single-pass `.glsl`/`.frag` files plus RetroArch
+  `.glslp` presets under `shaders/presets/`. Presets support multi-pass chains,
+  per-pass `scale_type`/`scale`/`filter_linear`/`float_framebuffer` settings,
+  `#pragma parameter` defaults with preset overrides, and RetroArch's
+  `PassPrevN`/`Texture`/`Orig` texture uniforms. Shader source is uploaded at the
+  logical SNES resolution (352×224 in Wide View) so neighbour taps and pixel-grid
+  upscalers such as ScaleFX line up with the original pixels. Shaders run through
+  the SDL OpenGL renderer and affect only the game picture; menus, FPS badges,
+  toast notifications and the launcher remain unshaded. A public-domain test CRT
+  shader is included at `shaders/crt-lottes-fast.glsl`, and the RetroArch
+  `scalefx-aa-fast` preset is included at
+  `shaders/presets/scalefx-aa-fast.glslp` with its pass shaders (from the
+  RetroArch `glsl-shaders` collection, retaining their upstream paths). The
+  RetroArch nnedi3 pre-filter combinations are bundled too (as GLSL equivalents
+  of the RetroArch `slang-shaders` chains, since the port's shader renderer
+  compiles GLSL):
+  - `shaders/presets/nnedi3-4x-rgb+crt-hyllian.glslp` — nnedi3-nns32-4x-rgb + CRT Hyllian
+  - `shaders/presets/nnedi3-4x-rgb+crt-easymode.glslp` — nnedi3-nns32-4x-rgb + CRT Easymode
+  - `shaders/presets/nnedi3-4x-rgb+crt-mattias+scanline4k.glslp` — nnedi3-nns32-4x-rgb + CRT Mattias + scanline (4K TV)
+
+  The combined presets follow RetroArch Append pass-order semantics: nnedi3's
+  final resampling pass draws at its input picture size so the CRT preset reads
+  the 4x-upscaled image, and the last CRT/scanline pass draws at the viewport.
+  Select any of them from **Options → Shader** and choose **NONE** to disable
+  shaders.
+
+  WatermelonDS's built-in video-filter shaders are bundled as well (adapted to
+  RetroArch-style GLSL from WatermelonDS `ShaderProgramSource.kt`):
+  - `shaders/presets/watermelonds-lcd.glslp` — LCD subpixel/scanline grid
+  - `shaders/presets/watermelonds-scanlines.glslp` — scanlines
+  - `shaders/presets/watermelonds-xbr2.glslp` — Hyllian 2xBR edge smoothing
+  - `shaders/presets/watermelonds-hq2x.glslp` — HQ2x smoothing
+  - `shaders/presets/watermelonds-hq4x.glslp` — HQ4x smoothing
+  - `shaders/presets/watermelonds-quilez.glslp` — smooth texture interpolation (linear input)
+
+  The WatermelonDS shaders live in `shaders/watermelonds/`; the preset wrappers
+  apply WatermelonDS's input filtering choice (nearest for LCD/scanlines/xBR/HQ,
+  linear for Quilez) and draw at the viewport. Desktop GPU costs vary by shader.
+
+  **HDR** is an **Options → HDR** toggle (persisted as `hdr=0/1`) that applies a
+  light color grade to the game picture: it boosts saturation and deepens
+  blacks/shadows (via the OpenGL post-process pass). It works with or without a
+  selected shader, and is applied after the shader pass when both are enabled.
+
+  **Sharpening** is an **Options → SHARPEN** toggle (persisted as
+  `sharpen=0/1`). When enabled, a **STRENGTH** slider appears directly below it
+  (0–100%, default 30%, persisted as `sharpen_level=0..100`); adjust it with
+  Left/Right (5% steps) or click/drag the slider with the mouse. It applies an
+  unsharp-mask pass in the OpenGL post-process blit, works with or without HDR
+  and selected shaders, and can be turned off independently. An OpenGL renderer
+  is required for the HDR and sharpening passes.
+
+  **In-game mouse controls** (windowed play; scripted/headless runs are
+  unaffected): during field gameplay the targeting cursor is always active and
+  follows the mouse, while the keyboard/gamepad D-pad still moves the character
+  independently. The default keyboard layout is **W/A/S/D** for the D-pad,
+  **Tab** for Start, **Left Ctrl** for Select, and **Q/E** for L/R; the
+  B/Y/A/X keyboard slots are unbound by default (mouse and gamepad actions
+  cover them). Left click performs the A-button Select/Confirm/Fire action
+  (and the hand/action-glove confirm when aimed at an interactable target);
+  right click toggles between the hand/interact cursor and the weapon cursor.
+  In field gameplay the mouse wheel quick-casts the currently selected magic,
+  matching the SNES Y quick-cast button (the physical controller X button in the
+  default Xbox-style mapping). When a game menu or dialogue choice is up instead
+  of the field cursor, the mouse wheel moves the menu selection up/down, left
+  click confirms/selects the highlighted entry, and right click goes
+  back/cancels (the game's SNES Select button); the same wheel scrolling works
+  in the launcher/pause-menu pages,
+  where left click activates an entry and right click goes back. While the
+  weapon cursor is active Jake stands still to aim and fire. The
+  whole mouse-aiming layer can be enabled/disabled from **Options → Mouse Aim**
+  (persisted as `mouse_aim=1/0` in `smk_config.ini`); when disabled the game
+  uses normal keyboard/gamepad controls and the OS pointer remains visible.
+  With mouse aiming enabled the original target-lock cursor drag is suppressed:
+  enemies are still targeted for firing/UI, but the cursor stays under the mouse.
+
+- **Fast menu screens** (windowed/live play): the character/status screen and
+  the Select-button menu normally wait one VBlank per VRAM transfer and per
+  window-reveal step, taking roughly 1.5–1.7 seconds to open. Scripted
+  dialogue screens also wait 61 frames after the portrait fade-in before
+  showing their choice list. In live play the port services those menu VRAM
+  uploads, the status reveal, and the dialogue choice delay directly instead
+  of waiting each frame, so the screens open almost immediately (about 0.25 s
+  from the button press, including the remaining game-side decompression) and
+  dialogue choices appear with the portrait transition. Headless/scripted
+  verification runs (and `SNESRECOMP_PAD_SCRIPT` runs) keep the original frame
+  timing so deterministic framebuffer baselines are unchanged;
+  `SMK_FAST_UI=1`/`0` forces the fast path on or off for testing.
+
+- Width-sensitive routines discovered only by static call-graph closure are
+  pinned to their real entry M/X state in `tools/routine_overrides.txt`
+  (applied by `tools/apply_routine_overrides.py` inside
+  `tools/phase9_native.sh`). Do not lift a callee with a different M/X width
+  than its actual call site.
+
+- Native implementation details and verification results are in
+  `docs/PHASE9.md`, `docs/PHASE10.md`, `docs/PHASE11.md`, and
+  `docs/PHASE12.md` (portable native save states).
+
+## Deprecated: emulated and hybrid versions
+
+The emulated and hybrid versions are **deprecated**. They are retained only as
+historical/reference material and must not receive feature work, bug fixes, or new
+scenarios.
+
+### Emulated (genuine-CPU reference) path
+
+- `build/refrun` (`tools/refrun.c`, LakeSnes genuine CPU) and `build/lrrun`
+  (`tools/lrrun.c`, bsnes libretro core).
+- Historical pipelines `tools/phase1.sh` and `tools/phase2.sh`.
+- Running `build/srrun` without `--native` as a playable/runtime target.
+
+These tools remain internal verification infrastructure: `tools/phase9_native.sh` still
+uses the genuine-CPU `build/srrun` path to profile routines and generate the reference
+baseline CSVs that the strict native build is checked against. That reference-baseline
+use is the only permitted role for the emulated path.
+
+### Hybrid path
+
+- `build/srhybrid`, `tools/phase3.sh`, and `tools/play.sh` (launches `build/srhybrid`).
+- `build/srrun --intercept` / `--validate` modes and the
+  `gen_intercept_register_all()` / `gen_validate_register_all()` registration hooks.
+
+The hybrid path mixes translated C routines with the genuine 65816 CPU. It is
+superseded by the CPU-free native frame driver and flat native script VM.
+
+### Native-only working rule
+
+- New features, fixes, and verification work go to the strict native build
+  (`tools/srrun.c` + `third_party/snesrecomp` native dispatch + `tools/autogen_vm.py` /
+  `tools/autogen_exact.py` + `tools/phase9_native.sh`).
+- Do not extend or repair the emulated or hybrid paths. The only exception is keeping
+  the genuine-CPU reference baseline generation in `tools/phase9_native.sh` working so
+  native parity can be verified.
+- Historical phase docs `docs/PHASE0.md`–`docs/PHASE8.md` describe the deprecated
+  emulated/hybrid era and are kept for context only.

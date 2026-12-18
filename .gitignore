@@ -1,0 +1,34 @@
+# ROM - never commit
+*.sfc
+*.smc
+
+# Build outputs
+build/
+work/
+
+# Runtime files
+shadowrun.log
+smk_config.ini
+
+# Extracted ROM data - derived from ROM, never commit
+extracted_data/
+
+# User save files (legacy/portable and fallback folders; live saves live in
+# the user data directory, but never commit local save files)
+savestates/
+saves/
+savegames/
+
+# Deprecated external emulation cores (not part of the strict native build)
+third_party/lakesnes/
+third_party/bsnes-libretro/
+
+# ROM-derived disassembly and optional enhanced/soundtrack assets are not
+# redistributed in the public repository
+asm/
+enhanced/
+docs/images/
+
+# Python
+__pycache__/
+*.pyc
