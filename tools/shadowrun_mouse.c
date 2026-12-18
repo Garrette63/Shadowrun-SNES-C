@@ -693,7 +693,12 @@ void sr_input_override(uint16_t *mask) {
                  * that update cannot put the glove back over a target. */
                 s_target_item_kind = target_item_kind(w);
                 s_target_restore_hold = 60;
-                s_target_cancel_hold = 2;
+                /* Keep the glove off-target and the target words cleared for as
+                 * long as the prompt is active; the script can take several
+                 * frames to consume B.  A fixed 2-frame hold let the cursor
+                 * return over the NPC/object and re-acquire it before B was
+                 * evaluated, confirming the held item instead of cancelling. */
+                s_target_cancel_hold = 30;
             } else if (s_weapon_mode) {
                 s_weapon_mode = false;
                 if (left_down) s_suppress_left = true;
