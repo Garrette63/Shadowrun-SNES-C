@@ -23,11 +23,11 @@
 # Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.
 # Options -> Mouse Aim toggles the whole mouse-control layer (persisted as mouse_aim= in smk_config.ini).
 # Options -> Wide View toggles extra world columns with native 256 centered (persisted as wide_view=).
-# Save slots: 10 free slots live in a dedicated saves/ folder inside the game
-# directory (for the source checkout, <repo>/saves/; override with
-# SHADOWRUN_SAVE_DIR; legacy savestates/ and previous per-user saves are copied
-# in automatically). Each slot keeps its previous copy in the save folder's
-# backups/ subfolder, and corrupt primary states load from backups.
+# Save slots: 10 free slots live only in a dedicated saves/ folder inside the
+# game directory (for the source checkout, <repo>/saves/), resolved from the
+# executable directory. Old savestates/ and per-user save folders are ignored.
+# Each slot keeps its previous copy in the save folder's backups/ subfolder,
+# and corrupt primary states load from backups.
 # F5 quick-saves to 3 cycling quick slots (quick_01..03), F9 loads the newest
 # quick save. All 13 slots appear in the Save Game / Load Game browser.
 # ROM data is cached in extracted_data/ after launcher Extract ROM Data; when

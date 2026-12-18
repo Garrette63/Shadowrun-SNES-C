@@ -57,19 +57,20 @@ created `extracted_data/` with its ROM bank files.
   open. The game window also uses the icon when `enhanced/Shadowrun Icon.png`
   is available.
 
-  Save slots live in a dedicated `saves/` folder inside the game directory
-  (for a source checkout, `<repo>/saves/`; for a release package, the package
-  root's `saves/`). Override the location with `SHADOWRUN_SAVE_DIR`. Existing
-  legacy `savestates/` files and the previous per-user saves (Linux
-  `$XDG_DATA_HOME/shadowrun-native/saves` / `~/.local/share/shadowrun-native/saves`;
-  Windows `%APPDATA%/ShadowrunNative/saves`) are copied into `saves/` on first
-  launch. Each slot has `slot_01..10` free slots plus `quick_01..03` rotating
-  quick-save slots, each with `.state`, `.png`, and `_thumb.bmp`. The previous
-  copy of every slot is kept in the save directory's `backups/` subfolder (for
-  example `slot_02.state.bak`); saves are written atomically and loading a
-  missing or corrupt primary state automatically falls back to that backup.
-  Headless / scripted verification runs keep the local `savestates/` folder
-  unless `SHADOWRUN_SAVE_DIR` is set. **F5** quick-saves to the next cycling
+  Save slots live only in a dedicated `saves/` folder inside the game
+  directory (for a source checkout, `<repo>/saves/`; for a release package, the
+  package root's `saves/`), resolved from the game executable's directory rather
+  than the launch working directory. No saves are read or copied from legacy
+  `savestates/` folders or old per-user locations (Linux
+  `~/.local/share/shadowrun-native/saves` / `$XDG_DATA_HOME`; Windows
+  `%APPDATA%/ShadowrunNative/saves`), and the external `SHADOWRUN_SAVE_DIR`
+  override is ignored. Each slot has `slot_01..10` free slots plus
+  `quick_01..03` rotating quick-save slots, each with `.state`, `.png`, and
+  `_thumb.bmp`. The previous copy of every slot is kept in the save directory's
+  `backups/` subfolder (for example `slot_02.state.bak`); saves are written
+  atomically and loading a missing or corrupt primary state automatically falls
+  back to that backup. Headless / scripted verification runs keep the local
+  `savestates/` folder. **F5** quick-saves to the next cycling
   quick slot (1 → 2 → 3 → 1); **F9** loads
   the most recently written quick save, with a confirmation message shown in
   the bottom-left of the game view. All three quick slots appear at the top of

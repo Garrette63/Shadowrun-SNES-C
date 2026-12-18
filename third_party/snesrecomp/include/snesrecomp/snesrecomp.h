@@ -137,9 +137,9 @@ bool snesrecomp_load_state(const char *path);
 /* Save/load system: 10 free slots (0..9) plus 3 cycling quick slots (10..12).
  * Each slot writes <save_dir>/slot_NN.state/.png/_thumb.bmp or the equivalent
  * <save_dir>/quick_NN.* files (current game screen plus menu preview). Live
- * play uses the per-user save directory; the previous copy of each slot is
- * kept under <save_dir>/backups/ and used as a fallback if a primary state is
- * unreadable. In native mode the state also snapshots the native thread
+ * play stores saves only in <game_dir>/saves/; the previous copy of each slot
+ * is kept under <save_dir>/backups/ and used as a fallback if a primary state
+ * is unreadable. In native mode the state also snapshots the native thread
  * contexts. */
 bool snesrecomp_save_slot(int slot);
 bool snesrecomp_load_slot(int slot);

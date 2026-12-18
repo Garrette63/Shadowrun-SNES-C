@@ -226,13 +226,12 @@ static void trim_trailing_seps(char *p) {
 const char *platform_game_dir(char *out, size_t out_size) {
     if (!out || out_size == 0) return NULL;
 
+    /* Always resolve the game directory from the executable itself so saves
+     * never follow the caller's current working directory or another game
+     * folder.  Repository builds live in <root>/build, so also check the
+     * executable's parent for the game markers. */
     char cwd[PATH_MAX];
-    if (SR_PLATFORM_GETCWD(cwd, sizeof(cwd)) && dir_has_game_marker(cwd)) {
-        trim_trailing_seps(cwd);
-        snprintf(out, out_size, "%s", cwd);
-        return out;
-    }
-
+    const bool have_cwd = SR_PLATFORM_GETCWD(cwd, sizeof(cwd)) != NULL;
     char *base = SDL_GetBasePath();
     if (base) {
         char exe_dir[PATH_MAX];
@@ -262,7 +261,7 @@ const char *platform_game_dir(char *out, size_t out_size) {
         return out;
     }
 
-    if (cwd[0]) {
+    if (have_cwd && cwd[0]) {
         trim_trailing_seps(cwd);
         snprintf(out, out_size, "%s", cwd);
         return out;

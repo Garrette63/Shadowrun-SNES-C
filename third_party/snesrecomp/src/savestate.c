@@ -1,5 +1,5 @@
 /*
- * savestate.c — save-slot paths, labels, migration, and executable build identity.
+ * savestate.c — save-slot paths, labels, and executable build identity.
  */
 #if !defined(_WIN32)
 #define _GNU_SOURCE
@@ -31,8 +31,6 @@
 
 static char s_save_dir[512];
 static bool s_save_dir_ready;
-static bool s_auto_migrate;
-static bool s_prepare_done;
 
 static void slot_prefix_number(int slot, const char **prefix, int *number) {
     if (slot < 0) slot = 0;
@@ -50,20 +48,16 @@ static void slot_prefix_number(int slot, const char **prefix, int *number) {
 const char *snesrecomp_savestate_dir(void) {
     if (s_save_dir_ready) return s_save_dir;
     s_save_dir[0] = '\0';
-    s_auto_migrate = false;
-    const char *override = getenv("SHADOWRUN_SAVE_DIR");
-    if (override && *override) {
-        snprintf(s_save_dir, sizeof(s_save_dir), "%s", override);
-    } else if (platform_is_headless() || getenv("SNESRECOMP_PAD_SCRIPT") ||
-               getenv("SMK_SCRIPT")) {
+    if (platform_is_headless() || getenv("SNESRECOMP_PAD_SCRIPT") ||
+        getenv("SMK_SCRIPT")) {
         /* Verification/scripted runs keep the portable local folder so frame
          * baselines and copied test slots are deterministic and isolated. */
         snprintf(s_save_dir, sizeof(s_save_dir), "%s",
-                 SNESRECOMP_SAVESTATE_LEGACY_DIR);
+                 SNESRECOMP_SAVESTATE_DIR);
     } else {
-        /* Live play stores saves in a dedicated folder inside the game
-         * directory, separate from the legacy per-user location and the
-         * headless savestates/ test folder. */
+        /* Live play always saves beside the game executable, never in a
+         * per-user directory, a legacy savestates/ folder, or the caller's
+         * current working directory. */
         char game_dir[512];
         const char *root = platform_game_dir(game_dir, sizeof(game_dir));
         if (root && *root)
@@ -72,7 +66,6 @@ const char *snesrecomp_savestate_dir(void) {
         else
             snprintf(s_save_dir, sizeof(s_save_dir), "%s",
                      SNESRECOMP_SAVESTATE_LOCAL_DIR);
-        s_auto_migrate = true;
     }
     size_t n = strlen(s_save_dir);
     while (n > 1 && (s_save_dir[n - 1] == '/' || s_save_dir[n - 1] == '\\'))
@@ -110,109 +103,6 @@ static bool mkdir_p(const char *path) {
         if (!path_is_dir(tmp)) return false;
     }
     return true;
-}
-
-static bool copy_file_atomic(const char *src, const char *dst) {
-    FILE *in = fopen(src, "rb");
-    if (!in) return false;
-    char tmp[600];
-    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", dst);
-    FILE *out = (n > 0 && (size_t)n < sizeof(tmp)) ? fopen(tmp, "wb") : NULL;
-    if (!out) { fclose(in); return false; }
-    bool ok = true;
-    uint8_t buf[16384];
-    size_t got;
-    while ((got = fread(buf, 1, sizeof(buf), in)) > 0) {
-        if (fwrite(buf, 1, got, out) != got) { ok = false; break; }
-    }
-    if (ferror(in)) ok = false;
-    if (ok && fflush(out) != 0) ok = false;
-    if (ok && FSYNC_FILE(out) != 0) ok = false;
-    if (fclose(out) != 0) ok = false;
-    fclose(in);
-    if (!ok) { remove(tmp); return false; }
-#if defined(_WIN32)
-    remove(dst);
-#endif
-    if (rename(tmp, dst) != 0) { remove(tmp); return false; }
-    return true;
-}
-
-static void migrate_file_if_missing(const char *legacy, const char *dest) {
-    struct stat st;
-    if (stat(legacy, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
-        return;
-    if (stat(dest, &st) == 0 && st.st_size > 0) return;
-    if (!copy_file_atomic(legacy, dest))
-        SR_LOG_WARN("save migration failed: %s -> %s", legacy, dest);
-}
-
-static void legacy_user_save_dir(char *out, size_t out_size) {
-    if (!out || out_size == 0) return;
-    out[0] = '\0';
-#if defined(_WIN32)
-    const char *base = getenv("APPDATA");
-    if (base && *base)
-        snprintf(out, out_size, "%s/ShadowrunNative/saves", base);
-#elif defined(__APPLE__)
-    const char *home = getenv("HOME");
-    if (home && *home)
-        snprintf(out, out_size,
-                 "%s/Library/Application Support/ShadowrunNative/saves",
-                 home);
-#else
-    const char *xdg = getenv("XDG_DATA_HOME");
-    const char *home = getenv("HOME");
-    if (xdg && *xdg)
-        snprintf(out, out_size, "%s/shadowrun-native/saves", xdg);
-    else if (home && *home)
-        snprintf(out, out_size, "%s/.local/share/shadowrun-native/saves",
-                 home);
-#endif
-}
-
-static void migrate_from_dir(const char *legacy_dir, const char *dir) {
-    if (!legacy_dir || !*legacy_dir || !dir || !*dir) return;
-    if (!strcmp(legacy_dir, dir) || !path_is_dir(legacy_dir)) return;
-    static const char *const suffixes[3] = { ".state", ".png", "_thumb.bmp" };
-    for (int slot = 0; slot < SNESRECOMP_TOTAL_SAVESTATE_SLOTS; slot++) {
-        const char *prefix = NULL;
-        int number = 0;
-        slot_prefix_number(slot, &prefix, &number);
-        for (int i = 0; i < 3; i++) {
-            char legacy[768], dest[512];
-            snprintf(legacy, sizeof(legacy), "%s/%s_%02d%s",
-                     legacy_dir, prefix, number, suffixes[i]);
-            snprintf(dest, sizeof(dest), "%s/%s_%02d%s", dir, prefix,
-                     number, suffixes[i]);
-            migrate_file_if_missing(legacy, dest);
-
-            snprintf(legacy, sizeof(legacy), "%s/%s/%s_%02d%s.bak",
-                     legacy_dir, SNESRECOMP_SAVESTATE_BACKUP_SUBDIR,
-                     prefix, number, suffixes[i]);
-            snprintf(dest, sizeof(dest), "%s/%s/%s_%02d%s.bak",
-                     dir, SNESRECOMP_SAVESTATE_BACKUP_SUBDIR,
-                     prefix, number, suffixes[i]);
-            migrate_file_if_missing(legacy, dest);
-        }
-    }
-    char legacy_idx[768], dest_idx[512];
-    snprintf(legacy_idx, sizeof(legacy_idx), "%s/quicksave.idx",
-             legacy_dir);
-    snprintf(dest_idx, sizeof(dest_idx), "%s/quicksave.idx", dir);
-    migrate_file_if_missing(legacy_idx, dest_idx);
-}
-
-static void migrate_legacy_saves(const char *dir) {
-    if (!s_auto_migrate)
-        return;
-    /* Prefer the previous live per-user saves when populating a fresh local
-     * saves/ folder, then fill any remaining gaps from legacy savestates/. */
-    char old_user[512];
-    legacy_user_save_dir(old_user, sizeof(old_user));
-    if (old_user[0])
-        migrate_from_dir(old_user, dir);
-    migrate_from_dir(SNESRECOMP_SAVESTATE_LEGACY_DIR, dir);
 }
 
 void snesrecomp_savestate_slot_paths(int slot,
@@ -263,10 +153,6 @@ bool snesrecomp_savestate_ensure_dir(void) {
                      SNESRECOMP_SAVESTATE_BACKUP_SUBDIR);
     if (n <= 0 || (size_t)n >= sizeof(backup)) return false;
     if (!mkdir_p(dir) || !mkdir_p(backup)) return false;
-    if (!s_prepare_done) {
-        s_prepare_done = true;
-        migrate_legacy_saves(dir);
-    }
     return true;
 }
 

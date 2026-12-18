@@ -10,11 +10,11 @@
 #define SNESRECOMP_QUICKSAVE_SLOT_BASE SNESRECOMP_SAVESTATE_SLOTS
 #define SNESRECOMP_TOTAL_SAVESTATE_SLOTS \
     (SNESRECOMP_SAVESTATE_SLOTS + SNESRECOMP_QUICKSAVE_SLOTS)
-/* Legacy/headless save directory. Live play stores saves in a "saves" folder
- * inside the game directory returned by platform_game_dir(), with legacy
- * savestates/ and the previous per-user save location migrated there. */
+/* Headless/scripted save directory is the portable local "savestates" folder.
+ * Live play stores saves only in a "saves" folder inside the game directory
+ * returned by platform_game_dir() and does not read or migrate saves from any
+ * other location. */
 #define SNESRECOMP_SAVESTATE_DIR "savestates"
-#define SNESRECOMP_SAVESTATE_LEGACY_DIR SNESRECOMP_SAVESTATE_DIR
 #define SNESRECOMP_SAVESTATE_LOCAL_DIR "saves"
 #define SNESRECOMP_SAVESTATE_BACKUP_SUBDIR "backups"
 
@@ -24,9 +24,9 @@
  *   <save_dir>/slot_NN.png        screenshot of the saved game screen
  *   <save_dir>/slot_NN_thumb.bmp  thumbnail used by the launcher menu
  * Quick slots use the same layout under quick_NN.*. Any output buffer may be
- * NULL. Live play stores saves in <game_dir>/saves/ (override with
- * SHADOWRUN_SAVE_DIR); headless/scripted runs keep the local savestates/ path.
- * The previous copy of each slot is kept in <save_dir>/backups/. */
+ * NULL. Live play stores saves only in <game_dir>/saves/; headless/scripted
+ * runs keep the local savestates/ path. The previous copy of each slot is
+ * kept in <save_dir>/backups/. */
 const char *snesrecomp_savestate_dir(void);
 void snesrecomp_savestate_slot_paths(int slot,
                                      char *state_path, size_t state_size,
