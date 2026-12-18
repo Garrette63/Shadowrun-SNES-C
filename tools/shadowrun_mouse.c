@@ -85,34 +85,43 @@ static bool cursor_mode_active(uint16_t mode) {
     return mode == 0xFFFFu || mode == 0xFFFEu || mode == 0xFFFDu;
 }
 
-/* Item use enters a scripted "Use on:" targeting state.  The game reuses the
+/* Item use and give enter a scripted target-choice state.  The game reuses the
  * hand cursor ($01F4=$FFFF), but the field input script is suspended and
  * $1DC3 is set while the script waits for a target.  Treat that as active
  * targeting rather than as a dialogue/menu, so the host mouse can move the
  * cursor and confirm the object. */
 static uint16_t target_item_kind(const uint8_t *w);
 
-static bool use_on_prompt_active(const uint8_t *w) {
-    /* The active "Use on:" prompt is a 3-row, 7-column window fixed at the
+static bool item_prompt_matches(const uint8_t *w, const uint8_t *prompt, int len) {
+    for (int off = 0; off <= 0x200 - len; off++) {
+        int i = 0;
+        while (i < len && w[0x21A0u + (uint32_t)(off + i)] == prompt[i])
+            i++;
+        if (i == len) return true;
+    }
+    return false;
+}
+
+static bool item_target_prompt_active(const uint8_t *w) {
+    /* The scripted "Use on:" prompt is a 3-row, 7-column window and the
+     * "Give to:" prompt is a 3-row, 8-column window; both are fixed at the
      * bottom-left (screen tile position $05C4).  A plain target label can also
      * be 7x3 (e.g. "Scalpel"), but target labels are right-aligned near
      * $05E6-$05F2 and must not activate item targeting. */
     for (int i = 0; i < 16; i++) {
         uint16_t active = wread16(w, 0x0242u + (uint32_t)(i * 2));
         if (active != 0xFFFFu) continue;
-        if (wread16(w, 0x2020u + (uint32_t)(i * 2)) != 7) continue;
+        uint16_t columns = wread16(w, 0x2020u + (uint32_t)(i * 2));
+        if (columns != 7 && columns != 8) continue;
         if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
         if (wread16(w, 0x2000u + (uint32_t)(i * 2)) == 0x05C4u) return true;
     }
-    static const uint8_t prompt[] = { 'U', 's', 'e', ' ', 'o', 'n', ':', 0 };
-    for (int off = 0; off <= 0x200 - (int)sizeof(prompt); off++) {
-        int i = 0;
-        while (i < (int)sizeof(prompt) &&
-               w[0x21A0u + (uint32_t)(off + i)] == prompt[i])
-            i++;
-        if (i == (int)sizeof(prompt)) return true;
-    }
-    return false;
+    /* The prompt window is identifiable by its rendered text.  The target
+     * label can overwrite the shared text buffer, so this is a fallback. */
+    static const uint8_t use_prompt[] = { 'U', 's', 'e', ' ', 'o', 'n', ':', 0 };
+    static const uint8_t give_prompt[] = { 'G', 'i', 'v', 'e', ' ', 't', 'o', ':', 0 };
+    return item_prompt_matches(w, use_prompt, (int)sizeof(use_prompt)) ||
+           item_prompt_matches(w, give_prompt, (int)sizeof(give_prompt));
 }
 
 static bool cursor_target_choice_active(const uint8_t *w) {
@@ -121,10 +130,10 @@ static bool cursor_target_choice_active(const uint8_t *w) {
     if (wread16(w, 0x01F4) != 0xFFFFu ||
         wread16(w, 0x1DC3) != 0xFFFFu)
         return false;
-    /* The scripted "Use on:" prompt is identifiable by its rendered text.
-     * Other notices (Examine/Pick Up) retain the same cursor/target words
-     * and must not activate item targeting. */
-    return use_on_prompt_active(w);
+    /* The scripted "Use on:" / "Give to:" prompt is identifiable by its
+     * rendered window.  Other notices (Examine/Pick Up) retain the same
+     * cursor/target words and must not activate item targeting. */
+    return item_target_prompt_active(w);
 }
 
 static bool cursor_target_mode_active(const uint8_t *w) {
@@ -143,7 +152,8 @@ static bool cursor_target_mode_active(const uint8_t *w) {
  * field script normally means a menu/dialogue/context menu is up, so the cursor
  * must not keep the layer in field mode.  Pressing Start explicitly marks the
  * status menu even while aiming.  Scripted item targeting is the exception:
- * the game has deliberately entered "Use on:" mode and needs the cursor. */
+ * the game has deliberately entered "Use on:" or "Give to:" mode and needs
+ * the cursor. */
 static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
     if (sr_game_menu_loop_active()) return false;
     if (cursor_target_mode_active(w)) return true;
@@ -254,7 +264,7 @@ static bool object_kind_present(const uint8_t *w, uint16_t kind) {
     return false;
 }
 
-/* The item-use script creates the held item as the first live item actor
+/* The item-use/give script creates the held item as the first live item actor
  * before the target prompt appears.  Object kind words are at $7E:3F04,
  * indexed by the even object slot. */
 static uint16_t target_item_kind(const uint8_t *w) {
@@ -280,9 +290,9 @@ static void refresh_cursor_tile(uint8_t *w) {
     uint16_t mode = wread16(w, 0x01F4);
     if (!cursor_mode_active(mode)) return;
 
-    /* During item targeting, use the selected item's first action picture as
-     * the cursor.  The two picture halves use the same VRAM layout as the
-     * normal hand/weapon cursor. */
+    /* During item targeting (Use on: / Give to:), use the selected item's
+     * first action picture as the cursor.  The two picture halves use the same
+     * VRAM layout as the normal hand/weapon cursor. */
     if (cursor_target_mode_active(w)) {
         const SrItemIcon *item = item_icon_for_kind(target_item_kind(w));
         if (item) {
@@ -638,7 +648,7 @@ void sr_input_override(uint16_t *mask) {
         }
         if (right_new) {
             if (cursor_target_mode_active(w)) {
-                /* Cancel the scripted "Use on:" choice.  The actual glove
+                /* Cancel the scripted "Use on:" / "Give to:" choice.  The actual glove
                  * position is written after the mouse cursor update below so
                  * that update cannot put the glove back over a target. */
                 s_target_item_kind = target_item_kind(w);
@@ -668,7 +678,7 @@ void sr_input_override(uint16_t *mask) {
      * cursor mode the game's hand/action-glove confirm is the B button, so
      * also send B there: that is what opens/uses the object under the mouse
      * (A alone would only cancel the hand cursor).  The same hand-action
-     * confirm applies to scripted "Use on:" item targeting. */
+     * confirm applies to scripted "Use on:" / "Give to:" item targeting. */
     if (gameplay && left_down && !s_suppress_left) {
         *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
         if (!s_weapon_mode && cur_mode == 0xFFFF) {
@@ -723,10 +733,11 @@ void sr_input_override(uint16_t *mask) {
         }
     } else if (s_target_restore_hold > 0) {
         if ((s_target_item_kind == 0xFFFFu ||
-             !object_kind_present(w, s_target_item_kind))) {
-            /* The item-use script has removed the held item and returned to
-             * field play.  Clear the stale target-choice words and put the
-             * normal hand cursor back. */
+             !object_kind_present(w, s_target_item_kind) ||
+             !item_target_prompt_active(w))) {
+            /* The item-use/give script has removed the held item or closed its
+             * target prompt and returned to field play.  Clear the stale
+             * target-choice words and put the normal hand cursor back. */
             wwrite16(w, 0x1DC3, 0x0000);
             wwrite16(w, 0x01DA, 0xFFFF);
             wwrite16(w, 0x01DE, 0xFFFF);
