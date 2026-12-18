@@ -375,10 +375,24 @@ void sr_native_boot(void) {
 
 /* Live-only action-menu helpers called by the patched generated code. */
 static bool s_action_talk_prompt;
+static bool s_action_give_prompt;
+static bool s_action_use_prompt;
 
 uint16_t sr_action_talk_r_hotkey(void) {
     if (platform_is_headless()) return 0x0000u;
     s_action_talk_prompt = true;
+    return 0x0010u; /* SNES R */
+}
+
+uint16_t sr_action_give_r_hotkey(void) {
+    if (platform_is_headless()) return 0x0000u;
+    s_action_give_prompt = true;
+    return 0x0010u; /* SNES R */
+}
+
+uint16_t sr_action_use_r_hotkey(void) {
+    if (platform_is_headless()) return 0x0000u;
+    s_action_use_prompt = true;
     return 0x0010u; /* SNES R */
 }
 
@@ -394,19 +408,32 @@ bool sr_action_use_talk_branch(uint16_t accepted) {
 }
 
 void sr_action_menu_text_hook(void) {
-    if (platform_is_headless() || !s_action_talk_prompt) return;
+    if (platform_is_headless()) return;
     uint8_t *w = bus_get_wram();
     if (!w) return;
-    /* The action-menu Talk row is the only decoded text that is exactly
-     * "Talk".  Door Open/Close bake the R glyph sequence (space + $08 $07
-     * $10 $11) into their text; append the same sequence here.  Consume the
-     * flag so dialogue response menus do not advertise an inactive R hotkey. */
-    if (w[0x21A0] != 'T' || w[0x21A1] != 'a' || w[0x21A2] != 'l' ||
-        w[0x21A3] != 'k' || w[0x21A4] != 0)
-        return;
+    /* Action-menu rows are the only decoded texts that are exactly "Talk",
+     * "Give" or "Use".  Door Open/Close bake the R glyph sequence (space +
+     * $08 $07 $10 $11) into their text; append the same sequence here.
+     * Consume each flag so notices/dialogue menus do not advertise an
+     * inactive R hotkey. */
     static const uint8_t suffix[] = { 0x20, 0x08, 0x07, 0x10, 0x11, 0x00 };
-    memcpy(&w[0x21A4], suffix, sizeof(suffix));
-    s_action_talk_prompt = false;
+    bool talk = s_action_talk_prompt && w[0x21A0] == 'T' && w[0x21A1] == 'a' &&
+                w[0x21A2] == 'l' && w[0x21A3] == 'k' && w[0x21A4] == 0;
+    bool give = s_action_give_prompt && w[0x21A0] == 'G' && w[0x21A1] == 'i' &&
+                w[0x21A2] == 'v' && w[0x21A3] == 'e' && w[0x21A4] == 0;
+    bool use  = s_action_use_prompt && w[0x21A0] == 'U' && w[0x21A1] == 's' &&
+                w[0x21A2] == 'e' && w[0x21A3] == 0;
+    if (!talk && !give && !use) return;
+    if (talk) {
+        memcpy(&w[0x21A4], suffix, sizeof(suffix));
+        s_action_talk_prompt = false;
+    } else if (give) {
+        memcpy(&w[0x21A4], suffix, sizeof(suffix));
+        s_action_give_prompt = false;
+    } else {
+        memcpy(&w[0x21A3], suffix, sizeof(suffix));
+        s_action_use_prompt = false;
+    }
 }
 
 /* Wide View OAM helpers called by the patched generated actor emitters. */

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Give the glove-action Talk entry the same R-button prompt/action as doors.
+"""Give the glove/item-action Talk, Give and Use entries R-button prompts/actions.
 
-The action-menu builder stores each row's hotkey at $1F9E; Talk is built with
-hotkey 0, while Pick Up / Open / Close use $0010 (SNES R).  Direct R on an NPC
-must also enter the game's Talk dialog branch.  The prompt is baked into the
-menu text, so the decoded Talk text gets the same R glyph bytes as Open/Close.
+The action-menu builder stores each row's hotkey at $1F9E; Talk, Give and Use
+are built with hotkey 0, while Pick Up / Open / Close use $0010 (SNES R).
+Direct R on an NPC must also enter the game's Talk dialog branch.  The prompt
+is baked into the menu text, so the decoded Talk/Give/Use text gets the same
+R glyph bytes as Open/Close.
 
 Runtime helpers in tools/shadowrun_native.c keep scripted/headless parity on
 the original values.  This script is idempotent and is run by phase9_native.sh.
@@ -12,9 +13,11 @@ the original values.  This script is idempotent and is run by phase9_native.sh.
 import sys
 from pathlib import Path
 
-MARKER = "ACTION_TALK_R_PATCHED_V2"
+MARKER = "ACTION_ITEM_R_PATCHED_V3"
 PROTOS = [
     "extern uint16_t sr_action_talk_r_hotkey(void);",
+    "extern uint16_t sr_action_give_r_hotkey(void);",
+    "extern uint16_t sr_action_use_r_hotkey(void);",
     "extern uint16_t sr_action_r_actions_mask(void);",
     "extern bool sr_action_use_talk_branch(uint16_t accepted);",
     "extern void sr_action_menu_text_hook(void);",
@@ -24,7 +27,11 @@ PROTOS = [
 def ensure_protos(lines):
     for i, line in enumerate(lines):
         if line.startswith("#include <snesrecomp/gen_ops.h>"):
-            if not any(MARKER in x for x in lines):
+            for j, old in enumerate(lines):
+                if "ACTION_TALK_R_PATCHED_V2" in old or MARKER in old:
+                    lines[j] = f"\n/* {MARKER} */\n"
+                    break
+            else:
                 lines.insert(i + 1, f"\n/* {MARKER} */\n")
             missing = [p for p in PROTOS if not any(p in x for x in lines)]
             if missing:
@@ -71,6 +78,18 @@ def main():
                "uint16_t _v = 0x0000;",
                "uint16_t _v = sr_action_talk_r_hotkey();",
                already="sr_action_talk_r_hotkey")
+
+    # Action-menu row building: Give hotkey $0000 -> live R hotkey ($0010).
+    patch_line(lines, "/* 9A05 LDA */",
+               "uint16_t _v = 0x0000;",
+               "uint16_t _v = sr_action_give_r_hotkey();",
+               already="sr_action_give_r_hotkey")
+
+    # Action-menu row building: Use hotkey $0000 -> live R hotkey ($0010).
+    patch_line(lines, "/* 9A20 LDA */",
+               "uint16_t _v = 0x0000;",
+               "uint16_t _v = sr_action_use_r_hotkey();",
+               already="sr_action_use_r_hotkey")
 
     # Direct R glove action mask: include Talk ($0002) live.
     patch_line(lines, "/* C011 AND */",
