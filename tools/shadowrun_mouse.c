@@ -507,12 +507,11 @@ void sr_input_override(uint16_t *mask) {
     /* Left click is the SNES A button (Select / Confirm / Fire).  In hand
      * cursor mode the game's hand/action-glove confirm is the B button, so
      * also send B there: that is what opens/uses the object under the mouse
-     * (A alone would only cancel the hand cursor).  Scripted item targeting is
-     * different: "Use on:" confirms with A, while B cancels the target. */
+     * (A alone would only cancel the hand cursor).  The same hand-action
+     * confirm applies to scripted "Use on:" item targeting. */
     if (gameplay && left_down && !s_suppress_left) {
         *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
-        if (!s_weapon_mode && cur_mode == 0xFFFF &&
-            !cursor_target_mode_active(w)) {
+        if (!s_weapon_mode && cur_mode == 0xFFFF) {
             *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
         }
     }
