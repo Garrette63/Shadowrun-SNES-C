@@ -7,9 +7,10 @@
 # (B/Y/A/X keyboard slots are unbound by default; use mouse or a gamepad)
 # In the in-game title/main menu, Arrow keys + Enter always work as a fallback
 # in addition to the configured controls (only on that screen).
-# During the initial company screens/opening cinematic, Enter or a mouse click
-# skips the company screens immediately and advances/skips the intro toward the
-# title/main menu faster.
+# During the initial company screens/opening cinematic, the configured Start
+# binding (keyboard or gamepad, including after rebinding) skips immediately;
+# Enter (when not rebound to another P1 action) or a mouse click are fallbacks
+# that skip/advance the intro toward the title/main menu faster.
 # F5 = quick save (cycles quick slots 1-2-3), F9 = quick load (most recent).
 # Escape opens the pause menu (Resume / Save Game / Load Game / Options / Controls / About / Quit).
 # Speed tiers: F1 = 1X   F2 = 2X   F3 = 3X (Options also has clickable 1X/2X/3X buttons).

@@ -253,9 +253,12 @@ created `extracted_data/` with its ROM bank files.
   and Enter (or keypad Enter) confirms as Start, regardless of custom key or
   gamepad bindings, as a fallback on top of them; this fallback is active only
   on that title/main-menu screen.** During the initial fixed company screens,
-  **Enter** (or keypad Enter) or a mouse click skips them immediately; during
-  the opening text/cinematic, each Enter/click advances or skips toward the
-  title/main menu faster. When an inventory item enters its
+  the configured **Start** binding (keyboard or gamepad, including after
+  rebinding) skips them immediately; **Enter** (or keypad Enter) and a mouse
+  click are additional fallbacks, and the Enter fallback yields if that key is
+  rebound to another Player 1 action. During the opening text/cinematic, each
+  configured Start press or Enter/click advances or skips toward the title/main
+  menu faster. When an inventory item enters its
   **Use on:** targeting state, the mouse hand cursor stays active and follows
   the pointer; left click selects/confirms the target object. While the
   weapon cursor is active Jake stands still to aim and fire. The

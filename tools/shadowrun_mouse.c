@@ -24,6 +24,7 @@
 #include "snesrecomp/snesrecomp.h"
 #include "snesrecomp/func_table.h"
 #include "snesrecomp/input.h"
+#include "snesrecomp/menu_overlay.h"
 #include "snesrecomp/platform.h"
 
 extern void gen_80DFDE(void);
@@ -63,6 +64,7 @@ static int      s_quickcast_hold;
 static int      s_quickcast_gap;
 static bool     s_start_menu_seen;
 static bool     s_intro_prev_enter;
+static bool     s_skip_prev_enter;
 static int      s_intro_skip_hold;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
@@ -383,6 +385,23 @@ static void menu_mouse_override(uint16_t *mask, bool menu, bool left_new,
     *mask |= add;
 }
 
+/* Hard-coded Enter/click screen-skip fallback: the binding system always owns
+ * configured keys.  A fallback scancode is used only while it is not bound to
+ * any Player 1 SNES button; if the user rebinds it, that action (including a
+ * rebind of Start itself) takes over normally.  The configured Start bit in
+ * the joystick mask still triggers skipping regardless of its key/pad source. */
+static bool skip_fallback_key_free(SDL_Scancode sc) {
+    for (int btn = 0; btn < 12; btn++)
+        if (menu_overlay_key_for_button(1, btn) == (int)sc)
+            return false;
+    return true;
+}
+
+static bool skip_fallback_enter_down(const Uint8 *keys) {
+    return (keys[SDL_SCANCODE_RETURN] && skip_fallback_key_free(SDL_SCANCODE_RETURN)) ||
+           (keys[SDL_SCANCODE_KP_ENTER] && skip_fallback_key_free(SDL_SCANCODE_KP_ENTER));
+}
+
 /* Called by the Shadowrun pad filter in recomp_input_update().  Mask bits are
  * in SNES_BTN_IDX order (bit 0=B ... bit 11=R). */
 void sr_input_override(uint16_t *mask) {
@@ -393,26 +412,39 @@ void sr_input_override(uint16_t *mask) {
 
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
     bool enter_down = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
+    bool skip_enter_down = skip_fallback_enter_down(keys);
     uint32_t mouse_buttons = SDL_GetMouseState(NULL, NULL);
     bool left_down  = (mouse_buttons & SDL_BUTTON_LMASK) != 0;
     bool left_new   = platform_mouse_left_take() > 0;
     bool right_new  = platform_mouse_right_take() > 0;
     int wheel       = platform_mouse_wheel_take();
 
-    /* Startup intro/company screens/opening cinematic: Enter (on a fresh press)
-     * and any mouse click send Start to advance/skip.  This is active only
-     * between a fresh reset and the title front-end or first field frame; the
-     * native glue clears the flag as soon as either appears. */
+    /* Startup intro/company screens/opening cinematic: the configured Start
+     * button (keyboard or gamepad, after any rebinding) skips immediately.
+     * Enter (on a fresh press while not rebound to another action) and any
+     * mouse click are additional fallbacks that send Start to advance/skip.
+     * This is active only between a fresh reset and the title front-end or
+     * first field frame; the native glue clears the flag as soon as either
+     * appears. */
     extern bool sr_startup_intro_skip_active(void);
     extern void sr_startup_request_skip(void);
     if (sr_startup_intro_skip_active()) {
-        if ((enter_down && !s_intro_prev_enter) || left_new || right_new) {
-            s_intro_skip_hold = 2;
+        const uint16_t start_mask = (uint16_t)(1u << SNES_BTN_IDX_START);
+        bool bound_start = (*mask & start_mask) != 0;
+        bool enter_edge = skip_enter_down && !s_skip_prev_enter;
+        bool click_skip = left_new || right_new;
+        if (bound_start || enter_edge || click_skip)
             sr_startup_request_skip();
+        if (bound_start) {
+            /* Mask already carries Start from the user's binding. */
+            s_intro_skip_hold = 0;
+        } else if (enter_edge || click_skip) {
+            s_intro_skip_hold = 2;
         }
-        s_intro_prev_enter = enter_down;
+        s_skip_prev_enter = skip_enter_down;
+        s_intro_prev_enter = enter_down; /* keep raw state for title fallback */
         if (s_intro_skip_hold > 0) {
-            *mask |= (uint16_t)(1u << SNES_BTN_IDX_START);
+            *mask |= start_mask;
             s_intro_skip_hold--;
         }
         menu_mouse_override(mask, false, false, false, 0);
@@ -435,6 +467,7 @@ void sr_input_override(uint16_t *mask) {
             *mask |= (uint16_t)(1u << SNES_BTN_IDX_START);
     }
     s_intro_prev_enter = enter_down;
+    s_skip_prev_enter = skip_enter_down;
     s_intro_skip_hold = 0;
 
     /* Field gameplay is identified by $80DFDE being invoked by the script
