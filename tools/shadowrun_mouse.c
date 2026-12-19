@@ -413,6 +413,24 @@ static uint16_t red_tint(uint16_t color) {
     return (uint16_t)lum; /* pure red ramp, R in bits 0-4 */
 }
 
+/* Count visible OAM sprites that use an OBJ palette.  Unused OBJ palette slots
+ * can retain stale CGRAM colors from earlier frames/rooms, so CGRAM zero-checks
+ * wrongly report every slot as occupied later in a session.  OAM attributes
+ * tell us which palettes are actually in use now; sprite 0 is the glove cursor
+ * and unused entries are parked at Y >= 0xF0. */
+static int oam_palette_use_count(const uint8_t *w, int pal) {
+    if (!w) return 0;
+    int count = 0;
+    for (int i = 0; i < 128; i++) {
+        uint32_t base = 0x3CE4u + (uint32_t)(i * 4);
+        uint8_t y = w[base + 1];
+        if (y >= 0xF0) continue;
+        uint8_t attr = w[base + 3];
+        if (((attr >> 1) & 7u) == (uint8_t)pal) count++;
+    }
+    return count;
+}
+
 static bool sprite_palette_free(int pal) {
     uint16_t base = (uint16_t)(SR_CGRAM_OBJ_BASE + pal * 16);
     for (int i = 1; i < 16; i++) {
@@ -421,11 +439,27 @@ static bool sprite_palette_free(int pal) {
     return true;
 }
 
-static int find_free_sprite_palette(void) {
+static int find_free_sprite_palette(const uint8_t *w) {
+    /* Prefer the highest palette not referenced by any visible sprite.  The
+     * CGRAM contents of such a slot may be stale, but apply_red_palette writes
+     * over them and the game re-uploads the palette if it later assigns that
+     * slot to an object.  If every OBJ palette is in use, hijack the least
+     * used slot rather than leaving the crosshair permanently white. */
+    int best = 7, best_count = 0x7fffffff;
     for (int pal = 7; pal >= 1; pal--) {
-        if (sprite_palette_free(pal)) return pal;
+        int n = oam_palette_use_count(w, pal);
+        if (n == 0) return pal;
+        if (n < best_count) {
+            best_count = n;
+            best = pal;
+        }
     }
-    return -1;
+    if (best_count == 0x7fffffff) {
+        for (int pal = 7; pal >= 1; pal--) {
+            if (sprite_palette_free(pal)) return pal;
+        }
+    }
+    return best;
 }
 
 static void apply_red_palette(int pal) {
@@ -436,10 +470,14 @@ static void apply_red_palette(int pal) {
     }
 }
 
-static void clear_red_palette(void) {
+static void clear_red_palette(const uint8_t *w) {
     if (s_red_palette <= 0) return;
-    uint16_t base = (uint16_t)(SR_CGRAM_OBJ_BASE + s_red_palette * 16);
-    for (int i = 1; i < 16; i++) cgram_write((uint16_t)(base + i), 0);
+    /* Do not wipe a palette that a visible sprite now uses: the game may have
+     * uploaded its real colors this frame. */
+    if (!w || oam_palette_use_count(w, s_red_palette) == 0) {
+        uint16_t base = (uint16_t)(SR_CGRAM_OBJ_BASE + s_red_palette * 16);
+        for (int i = 1; i < 16; i++) cgram_write((uint16_t)(base + i), 0);
+    }
     s_red_palette = -1;
 }
 
@@ -902,35 +940,31 @@ static void sr_bc8e_wrapper(void) {
 static void sr_c03b_wrapper(void) {
     int red_pal = -1;
     bool active = mouse_gameplay_active();
-    if (active) {
-        uint8_t *w = bus_get_wram();
-        if (w) {
-            uint16_t mode = wread16(w, 0x01F4);
-            if (cursor_mode_active(mode)) {
-                update_cursor_from_mouse(w);
-                refresh_cursor_tile(w);
-            }
-            bool crosshair = (mode == 0xFFFE || mode == 0xFFFD);
-            bool target_valid = (wread16(w, 0x01F6) & 0x8000u) == 0;
-            if (crosshair && target_valid) {
-                if (s_red_palette < 0)
-                    s_red_palette = find_free_sprite_palette();
-                if (s_red_palette > 0) {
-                    apply_red_palette(s_red_palette);
-                    red_pal = s_red_palette;
-                }
-            } else {
-                clear_red_palette();
+    uint8_t *w = bus_get_wram();
+    if (active && w) {
+        uint16_t mode = wread16(w, 0x01F4);
+        if (cursor_mode_active(mode)) {
+            update_cursor_from_mouse(w);
+            refresh_cursor_tile(w);
+        }
+        bool crosshair = (mode == 0xFFFE || mode == 0xFFFD);
+        bool target_valid = (wread16(w, 0x01F6) & 0x8000u) == 0;
+        if (crosshair && target_valid) {
+            if (s_red_palette <= 0 ||
+                oam_palette_use_count(w, s_red_palette) > 0)
+                s_red_palette = find_free_sprite_palette(w);
+            if (s_red_palette > 0) {
+                apply_red_palette(s_red_palette);
+                red_pal = s_red_palette;
             }
         } else {
-            clear_red_palette();
+            clear_red_palette(w);
         }
     } else {
-        clear_red_palette();
+        clear_red_palette(w);
     }
     gen_80C03B();
     if (active && snesrecomp_wide_view_enabled()) {
-        uint8_t *w = bus_get_wram();
         if (w && cursor_mode_active(wread16(w, 0x01F4))) {
             uint16_t raw = encode_cursor_oam_x(s_wide_cursor_x);
             snesrecomp_set_sprite0_oam_x((uint8_t)(raw & 0xFFu),
