@@ -992,7 +992,7 @@ static void ppuUpdateWideState(Ppu* ppu, int line) {
      * validate once at the top of the frame rather than on every scanline. */
     if(line <= 1) {
       int tested = 0, matched = 0;
-      int zeroSamples = 0;
+      int zeroSamples = 0, zeroMatched = 0;
       for(int layer = 0; layer < 2; layer++) {
         int scrollX = ppu->wideScrollX[layer], scrollY = ppu->wideScrollY[layer];
         int mapBase = (layer == 0) ? 0x4684 : 0x7684;
@@ -1009,10 +1009,14 @@ static void ppuUpdateWideState(Ppu* ppu, int line) {
             if(col < 0 || col >= 96 || row < 0 || row >= 64) continue;
             const uint8_t* p = ram + mapBase + col * 128 + row * 2;
             uint16_t mapWord = (uint16_t)(p[0] | (p[1] << 8));
-            if(mapWord == 0) { zeroSamples++; continue; }
             uint16_t vramWord = ppu->vram[
               (ppu->bgLayer[layer].tilemapAdr +
                (uint16_t)(((row & 31) << 5) | (col & 31))) & 0x7fff];
+            if(mapWord == 0) {
+              zeroSamples++;
+              if(vramWord == 0) zeroMatched++;
+              continue;
+            }
             tested++;
             if(vramWord == mapWord) matched++;
           }
@@ -1032,20 +1036,23 @@ static void ppuUpdateWideState(Ppu* ppu, int line) {
       // (it caused partial-map flashes during SW screen exits).
       bool was_valid = ppu->wideWorldMapValid;
       int totalSamples = tested + zeroSamples;
-      /* Sparse rooms (e.g. a diagonal corridor with mostly black backdrop) can
-       * legitimately cover under 25% of the native window, so accept 20% now
-       * that the sample grid spans the full 32x28 visible tiles.  Between 20%
-       * and 25% require a stronger match so a partially streamed transition
-       * cannot re-enable the wide map early. */
-      bool coverage_ok = totalSamples > 0 &&
-        (tested * 4 >= totalSamples ||
-         (tested * 5 >= totalSamples && matched * 10 >= tested * 9));
+      /* Normal dense rooms use the original 25% non-empty coverage with a 50%
+       * match.  Sparse rooms (e.g. a narrow corridor against mostly black
+       * backdrop) can legitimately cover far less of the native window; accept
+       * them when enough non-empty tiles are present, nearly all non-empty
+       * tiles match VRAM, and zero map tiles also agree with blank VRAM.  This
+       * keeps partially streamed transitions from re-enabling the wide map
+       * early while letting sparse rooms show completely without scrolling. */
+      bool dense_ok = totalSamples > 0 && tested * 4 >= totalSamples &&
+                      matched * 4 >= tested * 2;
+      bool sparse_ok = tested >= 32 && matched * 10 >= tested * 9 &&
+                       (matched + zeroMatched) * 10 >= totalSamples * 9;
       if(tested == 0)
         ppu->wideWorldMapValid = (zeroSamples > 0) ? false : was_valid;
       else if(was_valid)
         ppu->wideWorldMapValid = (matched * 4 >= tested);
       else
-        ppu->wideWorldMapValid = coverage_ok && (matched * 4 >= tested * 2);
+        ppu->wideWorldMapValid = dense_ok || sparse_ok;
     }
   } else {
     ppu->wideWorldMapValid = false;
