@@ -85,8 +85,20 @@ static bool mkdir_p(const char *path) {
     int n = snprintf(tmp, sizeof(tmp), "%s", path);
     if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
     char *p = tmp;
-    if (p[0] && p[1] == ':') p += 2; /* Windows drive prefix. */
-    while (*p && *p != '/' && *p != '\\') p++;
+    /* Skip a Windows drive prefix (C:\) or UNC prefix (\\server\share) so we
+     * never try to create the volume root itself. */
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+        p[1] == ':') {
+        p += 2;
+        if (*p == '/' || *p == '\\') p++;
+    } else if ((p[0] == '\\' && p[1] == '\\') ||
+               (p[0] == '/' && p[1] == '/')) {
+        p += 2;
+        for (int level = 0; level < 2; level++) {
+            while (*p && *p != '/' && *p != '\\') p++;
+            if (*p) p++;
+        }
+    }
     for (; *p; p++) {
         if (*p == '/' || *p == '\\') {
             char sep = *p;
