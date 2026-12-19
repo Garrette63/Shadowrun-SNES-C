@@ -24,10 +24,9 @@
 # Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.
 # Options -> Mouse Aim toggles the whole mouse-control layer (persisted as mouse_aim= in smk_config.ini).
 # Options -> Wide View toggles extra world columns with native 256 centered (persisted as wide_view=).
-# Save slots: 10 free slots live in a dedicated saves/ folder inside the
+# Save slots: 10 free slots live only in a dedicated saves/ folder inside the
 # game directory (for the source checkout, <repo>/saves/), resolved from the
-# executable directory. Missing slots are imported once from old savestates/
-# and per-user save folders without overwriting existing local saves.
+# executable directory. Old savestates/ and per-user save folders are ignored.
 # Each slot keeps its previous copy in the save folder's backups/ subfolder,
 # and corrupt primary states load from backups.
 # F5 quick-saves to 3 cycling quick slots (quick_01..03), F9 loads the newest
