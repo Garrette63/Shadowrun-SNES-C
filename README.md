@@ -57,13 +57,15 @@ created `extracted_data/` with its ROM bank files.
   open. The game window also uses the icon when `enhanced/Shadowrun Icon.png`
   is available.
 
-  Save slots live only in a dedicated `saves/` folder inside the game
-  directory (for a source checkout, `<repo>/saves/`; for a release package, the
-  package root's `saves/`), resolved from the game executable's directory rather
-  than the launch working directory. No saves are read or copied from legacy
-  `savestates/` folders or old per-user locations (Linux
+  Save slots live in a dedicated `saves/` folder inside the game directory
+  (for a source checkout, `<repo>/saves/`; for a release package, the package
+  root's `saves/`), resolved from the game executable's directory rather than
+  the launch working directory. On first use, slots missing from `saves/` are
+  copied in once from the previous per-user save location (Linux
   `~/.local/share/shadowrun-native/saves` / `$XDG_DATA_HOME`; Windows
-  `%APPDATA%/ShadowrunNative/saves`), and the external `SHADOWRUN_SAVE_DIR`
+  `%APPDATA%/ShadowrunNative/saves`) and any legacy `savestates/` folder beside
+  the game or in the launch directory, so older saves remain loadable; existing
+  local saves are never overwritten, and the external `SHADOWRUN_SAVE_DIR`
   override is ignored. Each slot has `slot_01..10` free slots plus
   `quick_01..03` rotating quick-save slots, each with `.state`, `.png`, and
   `_thumb.bmp`. The previous copy of every slot is kept in the save directory's
