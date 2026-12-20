@@ -63,6 +63,7 @@ static unsigned      s_present_phase = 0;
 static int           s_mouse_wheel_steps = 0; /* accumulated wheel notches, +up/-down */
 static int           s_mouse_left_clicks = 0; /* left-button presses, +1 each */
 static int           s_mouse_right_clicks = 0; /* right-button presses, +1 each */
+static int           s_mouse_middle_clicks = 0; /* middle-button presses, +1 each */
 static int           s_show_fps = 0;     /* Options -> Show FPS overlay toggle */
 static int           s_mouse_aim = 1;    /* Options -> Mouse Aim/controls toggle */
 static int           s_wide_view = 1;    /* Options -> Wide View toggle */
@@ -2174,6 +2175,7 @@ static bool show_launcher_internal(bool resume_mode) {
     s_mouse_wheel_steps = 0;
     s_mouse_left_clicks = 0;
     s_mouse_right_clicks = 0;
+    s_mouse_middle_clicks = 0;
     int scale = s_cur_scale;
     int filter = s_cur_filter;
     int display_mode = s_display_mode;
@@ -2221,6 +2223,7 @@ static bool show_launcher_internal(bool resume_mode) {
     s_mouse_wheel_steps = 0;
     s_mouse_left_clicks = 0;
     s_mouse_right_clicks = 0;
+    s_mouse_middle_clicks = 0;
     s_show_fps = show_fps ? 1 : 0;
     s_mouse_aim = mouse_aim ? 1 : 0;
 
@@ -2464,12 +2467,20 @@ bool platform_poll_events(void) {
                     if (s_mouse_left_clicks < 4) s_mouse_left_clicks++;
                 } else if (ev.button.button == SDL_BUTTON_RIGHT) {
                     if (s_mouse_right_clicks < 4) s_mouse_right_clicks++;
+                } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
+                    if (s_mouse_middle_clicks < 4) s_mouse_middle_clicks++;
                 }
             }
             break;
         case SDL_MOUSEWHEEL:
             if (!consumed) {
                 int dy = ev.wheel.y;
+                /* sdl2-compat/SDL3 delivery can leave the integer Y at 0 and
+                 * report the notch in the precise float field instead. */
+                if (dy == 0) {
+                    if (ev.wheel.preciseY > 0.0f) dy = 1;
+                    else if (ev.wheel.preciseY < 0.0f) dy = -1;
+                }
                 if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) dy = -dy;
                 if (dy > 0) s_mouse_wheel_steps++;
                 else if (dy < 0) s_mouse_wheel_steps--;
@@ -2572,6 +2583,12 @@ int platform_mouse_left_take(void) {
 int platform_mouse_right_take(void) {
     int v = s_mouse_right_clicks;
     s_mouse_right_clicks = 0;
+    return v;
+}
+
+int platform_mouse_middle_take(void) {
+    int v = s_mouse_middle_clicks;
+    s_mouse_middle_clicks = 0;
     return v;
 }
 

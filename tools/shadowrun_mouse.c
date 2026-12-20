@@ -47,8 +47,10 @@ static uint64_t s_frame;
 static uint64_t s_last_gameplay_frame;
 static bool     s_have_gameplay_frame;
 static bool     s_weapon_mode;
+static bool     s_magic_mode;
 static bool     s_was_moving;
 static bool     s_weapon_anim_pending;
+static bool     s_magic_anim_pending;
 static bool     s_idle_anim_pending;
 static uint16_t s_weapon_anim_value;
 static bool     s_suppress_left;
@@ -62,9 +64,13 @@ static int      s_menu_select_hold;
 static int      s_menu_select_gap;
 static int      s_menu_back_hold;
 static int      s_menu_back_gap;
-static int      s_quickcast_queue;
-static int      s_quickcast_hold;
-static int      s_quickcast_gap;
+static bool     s_menu_left_latched;
+static bool     s_prev_game_menu_loop;
+static bool     s_menu_hover_valid;
+static int      s_menu_hover_row;
+static uint32_t s_menu_hover_key;
+static int      s_cast_queue;
+static int      s_cast_gap;
 static bool     s_start_menu_seen;
 static bool     s_intro_prev_enter;
 static bool     s_skip_prev_enter;
@@ -179,6 +185,12 @@ static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
     if ((s_frame - s_last_gameplay_frame) <= 4) return true;
     if (cur_mode != 0xFFFE && cur_mode != 0xFFFD) return false;
     if (s_start_menu_seen) return false;
+    /* The field script's "Cast spell" action-menu path runs its own
+     * target-choice state: it sets cursor mode $FFFD without the X-button
+     * magic flag $1D7B (and the field input script itself pauses inside the
+     * targeting command).  Keep treating that as live gameplay for as long as
+     * the script leaves the magic cursor up. */
+    if (cur_mode == 0xFFFD && w && wread16(w, 0x1D7B) == 0) return true;
     return (s_frame - s_last_gameplay_frame) <= 120;
 }
 
@@ -224,6 +236,27 @@ static bool begin_weapon_mode(uint8_t *w) {
     s_idle_anim_pending = false;
     s_weapon_anim_value = anim;
     s_was_moving = false;
+    return true;
+}
+
+/* Enter magic targeting mode, mirroring the game's X-button setup at
+ * $80E0A3 -> $80E0DB: $80BC69 cursor mode/origin/tile, the $1D7B magic aim
+ * flag, and animation state 3 through $80A912.  The game only enters this
+ * mode when the magic script flag $3C13 is non-zero. */
+static bool begin_magic_mode(uint8_t *w) {
+    if (wread16(w, 0x3C13) == 0) return false;
+    wwrite16(w, 0x01F4, 0xFFFD);
+    wwrite16(w, 0x0200, 0x0600);
+    wwrite16(w, 0x0202, 0x0C00);
+    wwrite16(w, 0x0204, 0xFFFD);
+    wwrite16(w, 0x01D79, 0x0000);
+    wwrite16(w, 0x01D7B, 0xFFFF);
+    s_magic_anim_pending = true;
+    s_weapon_anim_pending = false;
+    s_idle_anim_pending = false;
+    s_was_moving = false;
+    s_cast_queue = 0;
+    s_cast_gap = 0;
     return true;
 }
 
@@ -502,6 +535,63 @@ static void set_player_velocity(uint8_t *w, int dx, int dy) {
     wwrite16(w, ya, (uint16_t)(int16_t)vy);
 }
 
+/* The game's modal menus ($80A654/$80A632) draw their choices into a normal
+ * window record: $7E:2000+handle is the tilemap base, $7E:2020+handle the
+ * column count, $7E:2040+handle the row count, and $1DB3/$1DB1/$1DB7 track the
+ * selected entry, scroll base and first row.  Return the visible menu row
+ * under the host pointer (0-based), or -1 outside the menu.  When a row is
+ * found, *entry_offset is the $1DB3 value that selects it and *menu_key
+ * identifies the current window so hover state resets when the menu changes. */
+static int menu_pointer_row(const uint8_t *w, uint16_t *entry_offset,
+                            uint32_t *menu_key) {
+    if (!w || !sr_game_menu_loop_active()) return -1;
+    uint16_t handle = wread16(w, 0x0000);
+    if ((handle & 1u) || handle >= 0x20u) return -1;
+    if (wread16(w, 0x0242u + handle) != 0xFFFFu) return -1;
+    uint16_t tm = wread16(w, 0x2000u + handle);
+    uint16_t cols = wread16(w, 0x2020u + handle);
+    uint16_t rows = wread16(w, 0x2040u + handle);
+    if (cols < 3 || rows < 3) return -1;
+    uint32_t tile = (uint32_t)(tm >> 1);
+    int tx = (int)(tile & 31u);
+    int ty = (int)(tile >> 5);
+    if (tx + (int)cols > 32 || ty + (int)rows > 32) return -1;
+
+    int px, py;
+    if (!platform_mouse_to_snes(&px, &py)) return -1;
+    if (snesrecomp_wide_view_enabled()) px -= 48;
+
+    int x0 = tx * 8;
+    int y0 = ty * 8;
+    int wpx = (int)cols * 8;
+    int hpx = (int)rows * 8;
+    if (px < x0 || px >= x0 + wpx || py < y0 || py >= y0 + hpx) return -1;
+    /* One-tile border on all sides; rows are one 8-pixel tile high. */
+    if (py < y0 + 8 || py >= y0 + hpx - 8) return -1;
+    int row = (py - (y0 + 8)) / 8;
+    int visible = (int)rows - 2;
+    if (row < 0 || row >= visible) return -1;
+
+    uint16_t scroll = wread16(w, 0x1DB1u);
+    uint16_t row_base = wread16(w, 0x1DB7u);
+    if (row < (int)row_base) return -1;
+    uint32_t off = (uint32_t)scroll + 2u * (uint32_t)(row - (int)row_base);
+    if (off > 0x7FFEu) return -1;
+    /* Ignore blank trailing rows: the entry pointer array is zero there. */
+    uint16_t entries = wread16(w, 0x0008u);
+    uint16_t entries_bank = wread16(w, 0x000Au);
+    if (entries_bank == 0x7Eu && (uint32_t)entries + off + 1u < 0x20000u &&
+        wread16(w, (uint32_t)entries + off) == 0)
+        return -1;
+
+    if (entry_offset) *entry_offset = (uint16_t)off;
+    if (menu_key) {
+        *menu_key = ((uint32_t)handle << 24) ^ ((uint32_t)tm << 8) ^
+                    ((uint32_t)cols << 4) ^ (uint32_t)rows;
+    }
+    return row;
+}
+
 /* Translate host wheel/left/right gestures into SNES menu navigation when a
  * game menu (not the field cursor) is active.  Shadowrun's script menus treat
  * B/A/X/Y/Start as confirm/select and Select as back/cancel; the wheel drives
@@ -593,6 +683,7 @@ void sr_input_override(uint16_t *mask) {
     bool left_down  = (mouse_buttons & SDL_BUTTON_LMASK) != 0;
     bool left_new   = platform_mouse_left_take() > 0;
     bool right_new  = platform_mouse_right_take() > 0;
+    int middle_new  = platform_mouse_middle_take();
     int wheel       = platform_mouse_wheel_take();
 
     /* Startup intro/company screens/opening cinematic: the configured Start
@@ -665,18 +756,23 @@ void sr_input_override(uint16_t *mask) {
      * modal menus can leave stale cursor/target values (e.g. $1DC3=$FFFF)
      * behind, and they may run while the field script is still live. */
     bool game_menu_loop = sr_game_menu_loop_active();
+    bool menu_entry = game_menu_loop && !s_prev_game_menu_loop;
     bool gameplay = !game_menu_loop &&
                     (field_input_live || (wram && cur_mode != 0 &&
                                           field_layer_active(cur_mode, wram)));
-    if (!gameplay && wram && cur_mode != 0) {
-        /* Moving from field into a menu/dialogue: hide the stale mouse cursor
-         * so the game's own menu rendering/input is clean.  Returning to field
-         * play re-creates the hand cursor from $80DFDE. */
+    /* Hide a stale field cursor when first entering a modal menu.  Do not keep
+     * clearing on every frame of the menu's post-exit grace window: the game
+     * script can set a fresh cursor mode (e.g. the Cast-spell target mode uses
+     * $FFFD) on the same frame the menu returns, and clearing that would make
+     * the targeting cursor never appear. */
+    if (!gameplay && wram && cur_mode != 0 &&
+        (!game_menu_loop || menu_entry)) {
         wwrite16(wram, 0x01F4, 0x0000);
         wwrite16(wram, 0x01D79, 0x0000);
         wwrite16(wram, 0x01D7B, 0x0000);
         cur_mode = 0;
     }
+    s_prev_game_menu_loop = game_menu_loop;
     if (!platform_mouse_input_enabled()) {
         if (s_was_enabled) {
             if (wram) {
@@ -691,14 +787,18 @@ void sr_input_override(uint16_t *mask) {
         SDL_ShowCursor(SDL_ENABLE);
         s_was_enabled = false;
         s_weapon_mode = false;
+        s_magic_mode = false;
         s_was_moving = false;
         s_weapon_anim_pending = false;
+        s_magic_anim_pending = false;
         s_idle_anim_pending = false;
         s_suppress_left = false;
+        s_menu_left_latched = false;
+        s_menu_hover_valid = false;
+        s_prev_game_menu_loop = false;
         s_move_bits = 0;
-        s_quickcast_queue = 0;
-        s_quickcast_hold = 0;
-        s_quickcast_gap = 0;
+        s_cast_queue = 0;
+        s_cast_gap = 0;
         menu_mouse_override(mask, !gameplay, left_new, right_new, wheel);
         return;
     }
@@ -709,19 +809,23 @@ void sr_input_override(uint16_t *mask) {
     SDL_ShowCursor(gameplay ? SDL_DISABLE : SDL_ENABLE);
     uint8_t *w = gameplay ? wram : NULL;
     if (w) {
-        if (cur_mode == 0xFFFE) s_weapon_mode = true;
-        else if (cur_mode == 0xFFFF || cur_mode == 0xFFFD) s_weapon_mode = false;
+        if (cur_mode == 0xFFFE) { s_weapon_mode = true; s_magic_mode = false; }
+        else if (cur_mode == 0xFFFD) { s_weapon_mode = false; s_magic_mode = true; }
+        else if (cur_mode == 0xFFFF) { s_weapon_mode = false; s_magic_mode = false; }
     }
 
     bool move_held = mask_has_movement(*mask);
     if (gameplay && w) {
         if (cur_mode == 0) {
-            /* The game deactivated the cursor.  During a weapon shot this is
-             * the expected post-shot exit; don't force weapon mode back on. */
-            bool was_weapon = s_weapon_mode;
+            /* The game deactivated the cursor.  During a weapon shot or spell
+             * cast this is the expected post-action exit; don't force aim mode
+             * back on. */
+            bool was_aim = s_weapon_mode || s_magic_mode;
             s_weapon_mode = false;
-            if (was_weapon && left_down) s_suppress_left = true;
-            begin_hand_mode(w, was_weapon && !move_held);
+            s_magic_mode = false;
+            s_magic_anim_pending = false;
+            if (was_aim && left_down) s_suppress_left = true;
+            begin_hand_mode(w, was_aim && !move_held);
             cur_mode = 0xFFFF;
         }
         if (right_new) {
@@ -737,8 +841,10 @@ void sr_input_override(uint16_t *mask) {
                  * return over the NPC/object and re-acquire it before B was
                  * evaluated, confirming the held item instead of cancelling. */
                 s_target_cancel_hold = 30;
-            } else if (s_weapon_mode) {
+            } else if (s_weapon_mode || s_magic_mode) {
                 s_weapon_mode = false;
+                s_magic_mode = false;
+                s_magic_anim_pending = false;
                 if (left_down) s_suppress_left = true;
                 /* If the D-pad is still held, let $80DE91 resume the run
                  * animation directly instead of resetting to idle first. */
@@ -752,49 +858,99 @@ void sr_input_override(uint16_t *mask) {
         if (s_target_cancel_hold > 0 && !cursor_target_choice_active(w))
             s_target_cancel_hold = 0;
     } else {
-        s_suppress_left = false;
         if (!gameplay) s_target_cancel_hold = 0;
     }
 
-    if (!left_down) s_suppress_left = false;
+    if (!left_down) {
+        s_suppress_left = false;
+        s_menu_left_latched = false;
+    }
     /* Left click is the SNES A button (Select / Confirm / Fire).  In hand
      * cursor mode the game's hand/action-glove confirm is the B button, so
      * also send B there: that is what opens/uses the object under the mouse
      * (A alone would only cancel the hand cursor).  The same hand-action
-     * confirm applies to scripted "Use on:" / "Give to:" item targeting. */
-    if (gameplay && left_down && !s_suppress_left) {
-        *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
-        if (!s_weapon_mode && cur_mode == 0xFFFF) {
-            *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+     * confirm applies to scripted "Use on:" / "Give to:" item targeting.
+     * In magic targeting mode the game's cast button is X (the status screen
+     * shows "Spell (X)"); A is the weapon button and switches to the weapon
+     * cursor. Send an edge-triggered X tap per click with a release gap. */
+    bool magic_targeting = (s_magic_mode || cur_mode == 0xFFFD);
+    if (gameplay && !s_suppress_left && !s_menu_left_latched) {
+        if (magic_targeting) {
+            if (left_new) s_cast_queue = 1;
+            if (s_cast_gap > 0) {
+                s_cast_gap--;
+            } else if (s_cast_queue > 0) {
+                s_cast_queue--;
+                s_cast_gap = 1;
+                *mask |= (uint16_t)(1u << SNES_BTN_IDX_X);
+            }
+        } else if (left_down) {
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
+            if (!s_weapon_mode && cur_mode == 0xFFFF) {
+                *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+            }
         }
     }
-    /* Field gameplay: the wheel quick-casts the currently selected magic,
-     * matching a pulse of the SNES Y button (the physical controller X button
-     * in the default Xbox-style mapping). Menus use the wheel for scrolling
-     * below. Hold for two frames with a release gap so the game's
-     * edge-triggered cast handler sees each notch once. */
-    if (gameplay && w) {
-        int steps = wheel > 0 ? wheel : -wheel;
-        if (steps > 0) {
-            s_quickcast_queue += steps;
-            if (s_quickcast_queue > 8) s_quickcast_queue = 8;
+    if (!magic_targeting) {
+        s_cast_queue = 0;
+        s_cast_gap = 0;
+    }
+    /* Field gameplay: a wheel notch or middle-click readies the currently
+     * selected magic, mirroring the game's X-button magic targeting setup
+     * ($80E0A3 -> $80E0DB). The magic cursor then follows the mouse and a
+     * left click casts at the target under it. Menus keep using the wheel for
+     * scrolling below. */
+    if (gameplay && w && (wheel != 0 || middle_new > 0) &&
+        !cursor_target_mode_active(w) && !s_weapon_mode && !s_magic_mode) {
+        if (begin_magic_mode(w)) {
+            s_magic_mode = true;
+            cur_mode = 0xFFFD;
         }
-        if (s_quickcast_hold > 0) {
-            *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
-            s_quickcast_hold--;
-            if (s_quickcast_hold == 0) s_quickcast_gap = 1;
-        } else if (s_quickcast_gap > 0) {
-            s_quickcast_gap--;
-        } else if (s_quickcast_queue > 0) {
-            s_quickcast_queue--;
-            s_quickcast_hold = 1;
-            *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
+    }
+    /* Modal-menu mouse support: hovering a row moves the game's own selection
+     * through the same D-pad pulses the wheel uses (so the arrow redraws), and
+     * a left click selects the row under the pointer directly before sending
+     * the game's confirm button.  Without this, clicking a menu entry always
+     * confirmed whichever row was already highlighted. */
+    if (game_menu_loop && wram) {
+        uint16_t clicked_off = 0;
+        uint32_t menu_key = 0;
+        int row = menu_pointer_row(wram, &clicked_off, &menu_key);
+        if (!s_menu_hover_valid || menu_key != s_menu_hover_key) {
+            s_menu_hover_valid = true;
+            s_menu_hover_key = menu_key;
+            s_menu_hover_row = -1;
+        }
+        if (row < 0) {
+            s_menu_hover_row = -1;
+        } else if (left_new) {
+            wwrite16(wram, 0x1DB3u, clicked_off);
+            s_menu_hover_row = row;
+            s_menu_wheel_queue = 0;
+            s_menu_wheel_hold = 0;
+            s_menu_wheel_gap = 0;
+        } else if (row != s_menu_hover_row) {
+            uint16_t scroll = wread16(wram, 0x1DB1u);
+            uint16_t row_base = wread16(wram, 0x1DB7u);
+            uint16_t sel = wread16(wram, 0x1DB3u);
+            int cur_row = (int)row_base;
+            if (sel >= scroll && ((sel - scroll) & 1u) == 0u)
+                cur_row += (int)((sel - scroll) >> 1);
+            int delta = row - cur_row;
+            s_menu_hover_row = row;
+            if (delta != 0) {
+                if (delta > 16) delta = 16;
+                else if (delta < -16) delta = -16;
+                s_menu_wheel_queue = -delta;
+                s_menu_wheel_hold = 0;
+                s_menu_wheel_gap = 0;
+            }
         }
     } else {
-        s_quickcast_queue = 0;
-        s_quickcast_hold = 0;
-        s_quickcast_gap = 0;
+        s_menu_hover_valid = false;
+        s_menu_hover_row = -1;
     }
+    if (!gameplay && left_new) s_menu_left_latched = true;
     menu_mouse_override(mask, !gameplay, left_new, right_new, wheel);
     if (!gameplay || !w) return;
 
@@ -833,6 +989,8 @@ void sr_input_override(uint16_t *mask) {
             release_target_label_windows(w);
             begin_hand_mode(w, false);
             s_weapon_mode = false;
+            s_magic_mode = false;
+            s_magic_anim_pending = false;
             cur_mode = 0xFFFF;
             s_target_restore_hold = 0;
             s_target_item_kind = 0xFFFFu;
@@ -846,9 +1004,9 @@ void sr_input_override(uint16_t *mask) {
      * VRAM refresh, not by re-requesting $80C03B's DMA. */
 
     /* D-pad moves Jake independently of the cursor in hand/interact mode.
-     * While the weapon cursor is active he braces to aim and stands still,
-     * so suppress both the movement velocity and the D-pad bits the game
-     * sees.  The game's own movement routine consumes these bits in
+     * While the weapon or magic cursor is active he braces to aim and stands
+     * still, so suppress both the movement velocity and the D-pad bits the
+     * game sees.  The game's own movement routine consumes these bits in
      * sr_df35_wrapper(); $80BE3D is bypassed below to stop cursor movement. */
     bool up    = (*mask & (1u << SNES_BTN_IDX_UP)) != 0;
     bool down  = (*mask & (1u << SNES_BTN_IDX_DOWN)) != 0;
@@ -856,7 +1014,7 @@ void sr_input_override(uint16_t *mask) {
     bool right = (*mask & (1u << SNES_BTN_IDX_RIGHT)) != 0;
     int dx = (right && !left) ? 1 : ((left && !right) ? -1 : 0);
     int dy = (down && !up) ? 1 : ((up && !down) ? -1 : 0);
-    if (s_weapon_mode) {
+    if (s_weapon_mode || s_magic_mode) {
         up = down = left = right = false;
         dx = dy = 0;
     }
@@ -989,13 +1147,16 @@ static void sr_df35_wrapper(void) {
         /* Movement takes precedence over a queued idle reset (e.g. exiting
          * aim mode while a direction is still held). */
         if (s_idle_anim_pending && s_move_bits) s_idle_anim_pending = false;
-        if (s_weapon_anim_pending || s_idle_anim_pending) {
+        if (s_weapon_anim_pending || s_magic_anim_pending || s_idle_anim_pending) {
             uint8_t *w = bus_get_wram();
             if (w) {
                 wwrite16(w, 0x0000, wread16(w, 0x0CDE));
                 if (s_weapon_anim_pending) {
                     wwrite16(w, 0x0002, s_weapon_anim_value);
                     s_weapon_anim_pending = false;
+                } else if (s_magic_anim_pending) {
+                    wwrite16(w, 0x0002, 0x0003);
+                    s_magic_anim_pending = false;
                 } else {
                     wwrite16(w, 0x0002, 0x0000);
                     s_idle_anim_pending = false;
@@ -1004,8 +1165,9 @@ static void sr_df35_wrapper(void) {
                 return;
             }
         }
-        if (s_weapon_mode) {
-            /* Aiming/firing stance: stop any run and face the cursor. */
+        if (s_weapon_mode || s_magic_mode) {
+            /* Aiming/firing (or magic targeting) stance: stop any run and face
+             * the cursor. */
             if (s_was_moving) {
                 s_was_moving = false;
                 set_game_dpad(0);

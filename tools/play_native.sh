@@ -18,9 +18,12 @@
 # update rate instead of hardware-accurate slowdown (SMK_FULL_SPEED=0 disables).
 # Mouse: in-game cursor follows the mouse during field play; left click = Select/Confirm/Fire
 # (plus hand action on targets), right click = toggle hand/weapon cursor mode; Jake stands still while aiming.
+# In field gameplay the mouse wheel or middle-click readies the selected magic: the magic
+# targeting cursor appears and follows the mouse; left click casts, right click cancels.
 # In a scripted Use-on/Give-to item-target state, the cursor shows the item graphic;
 # right click cancels the action and returns to the normal hand cursor.
-# In game menus/dialogue choices: wheel = move selection up/down, left click = select/confirm, right click = back/cancel.
+# In game menus/dialogue choices: hover a row = move selection, left click = select/confirm the row under the pointer, wheel = move selection up/down, right click = back/cancel.
+# Choosing Cast spell on a companion opens the spell list, and choosing a spell raises the magic targeting cursor.
 # In the field action context menu, R (E / right shoulder) uses the shortcut shown next to the entry: Open/Close doors and Talk to NPCs (Talk <R>).
 # In the status Items action menu, R likewise activates the item's Give/Use row (Give <R> / Use <R>), matching Examine <L> on L (Q).
 # Launcher/pause menu pages support wheel scrolling, left-click activation and right-click Back.

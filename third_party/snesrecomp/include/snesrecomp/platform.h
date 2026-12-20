@@ -138,10 +138,11 @@ bool platform_mouse_to_snes(int *x, int *y);
  * Shadowrun mouse/menu filter to steer in-game menu selections. */
 int platform_mouse_wheel_take(void);
 
-/* Number of left/right-button presses received since the last call.
+/* Number of left/right/middle-button presses received since the last call.
  * Event-driven so quick clicks between frames are not missed. */
 int platform_mouse_left_take(void);
 int platform_mouse_right_take(void);
+int platform_mouse_middle_take(void);
 
 /* Clean shutdown */
 void platform_shutdown(void);

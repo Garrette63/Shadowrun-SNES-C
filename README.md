@@ -249,11 +249,15 @@ created `extracted_data/` with its ROM bank files.
   Select/Confirm/Fire action
   (and the hand/action-glove confirm when aimed at an interactable target);
   right click toggles between the hand/interact cursor and the weapon cursor.
-  In field gameplay the mouse wheel quick-casts the currently selected magic,
-  matching the SNES Y quick-cast button (the physical controller X button in the
-  default Xbox-style mapping). When a game menu or dialogue choice is up instead
-  of the field cursor, the mouse wheel moves the menu selection up/down, left
-  click confirms/selects the highlighted entry, and right click goes
+  In field gameplay the mouse wheel or middle-click readies the currently
+  selected magic, matching the SNES X magic button (the physical controller Y
+  button in the default Xbox-style mapping): the magic targeting cursor appears
+  and follows the mouse, and left click casts at the target under it; right
+  click puts the magic cursor away. Choosing **Cast spell** on a companion opens
+  the spell list, and choosing a spell also brings up this magic targeting
+  cursor. When a game menu or dialogue choice is up instead of the field cursor,
+  hovering a menu row moves the selection, clicking an entry selects/confirms
+  that row, the mouse wheel moves the selection up/down, and right click goes
   back/cancels (the game's SNES Select button); the same wheel scrolling works
   in the launcher/pause-menu pages,
   where left click activates an entry and right click goes back. **In the
