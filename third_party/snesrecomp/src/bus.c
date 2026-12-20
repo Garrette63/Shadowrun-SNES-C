@@ -23,6 +23,37 @@
 extern Snes *g_snesrecomp_snes;
 int g_recomp_clock_pause_depth = 0;
 
+/* Optional CPU clock multiplier (live-play full-speed mode). PPU/APU/NMI stay
+ * on the native master clock; only CPU-charged cycles are scaled. */
+static int s_cpu_speed_num = 1;
+static int s_cpu_speed_den = 1;
+static uint64_t s_cpu_speed_acc = 0;
+
+void recomp_set_cpu_speed(int numerator, int denominator) {
+    if (numerator < 1) numerator = 1;
+    if (denominator < 1) denominator = 1;
+    if (denominator > numerator) denominator = numerator;   /* never slow down */
+    s_cpu_speed_num = numerator;
+    s_cpu_speed_den = denominator;
+    s_cpu_speed_acc = 0;
+}
+
+/* Scale a CPU-charged master-cycle amount. Master cycles advance in 2-cycle
+ * steps (snes_runCycles rounds odd counts up), so keep emitted steps even and
+ * carry the fractional remainder in the accumulator. */
+static int recomp_scale_cpu_cycles(int cycles) {
+    if (s_cpu_speed_num == s_cpu_speed_den || cycles <= 0) return cycles;
+    uint64_t a = s_cpu_speed_acc +
+                 (uint64_t)cycles * (uint64_t)s_cpu_speed_den;
+    int adv = (int)(a / (uint64_t)s_cpu_speed_num);
+    s_cpu_speed_acc = a % (uint64_t)s_cpu_speed_num;
+    if (adv & 1) {
+        adv--;
+        s_cpu_speed_acc += (uint64_t)s_cpu_speed_num;
+    }
+    return adv;
+}
+
 /* Hot paths use the global directly; keep the callable getter for callers. */
 void recomp_clock_pause(void) {
     g_recomp_clock_pause_depth++;
@@ -54,6 +85,8 @@ void recomp_tick(int cycles) {
     if (!on || cycles <= 0) return;
     Snes *snes = g_snesrecomp_snes;
     if (!snes) return;
+    cycles = recomp_scale_cpu_cycles(cycles);
+    if (cycles <= 0) return;
     if (snes->dma->hdmaInitRequested || snes->dma->hdmaRunRequested ||
         snes->dma->dmaState)
         dma_handleDma(snes->dma, cycles);
@@ -162,6 +195,8 @@ void recomp_tick_access(uint32_t adr) {
     Snes *snes = g_snesrecomp_snes;
     if (!snes) return;
     int cycles = recomp_access_cycles_inline(snes, adr);
+    cycles = recomp_scale_cpu_cycles(cycles);
+    if (cycles <= 0) return;
     if (snes->dma->hdmaInitRequested || snes->dma->hdmaRunRequested ||
         snes->dma->dmaState)
         dma_handleDma(snes->dma, cycles);

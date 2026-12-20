@@ -292,6 +292,17 @@ created `extracted_data/` with its ROM bank files.
   timing so deterministic framebuffer baselines are unchanged;
   `SMK_FAST_UI=1`/`0` forces the fast path on or off for testing.
 
+- **Full-speed live play** (windowed/live play): the original game's NMI-synced
+  main loop can need slightly more than one SNES frame in busy scenes (for
+  example the crowded Anders building gunfight in save slot 10), so genuine
+  hardware timing drops the game's update rate to 30 Hz. In live play the port
+  runs the recompiled 65816 CPU at 2x clock while the PPU/NMI/APU frame clock
+  stays native, so those scenes complete their per-frame work in time and keep
+  the intended 60 Hz update rate; scenes that already fit one frame are still
+  paced by the unchanged NMI frame wait. Headless/scripted verification runs
+  keep cycle-exact CPU timing so deterministic framebuffer baselines are
+  unchanged; `SMK_FULL_SPEED=1`/`0` forces the boost on or off for testing.
+
 - Width-sensitive routines discovered only by static call-graph closure are
   pinned to their real entry M/X state in `tools/routine_overrides.txt`
   (applied by `tools/apply_routine_overrides.py` inside

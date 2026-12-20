@@ -39,6 +39,13 @@ void     recomp_tick_at(uint32_t pc, int cycles);
 /* Per-byte boundary check + fetch timing for MVN/MVP native loops. */
 void     recomp_block_move_begin_iteration(void);
 
+/* CPU speed scaling. Master cycles charged to recompiled CPU instructions are
+ * scaled by `denominator / numerator` while the PPU/APU frame clock stays at
+ * its native rate (2/1 = 2x CPU clock). 1/1 is the default cycle-exact
+ * behavior. Fractional cycles carry across ticks so the average stays exact
+ * and master-cycle steps remain even. Used by the live-play full-speed mode. */
+void     recomp_set_cpu_speed(int numerator, int denominator);
+
 /* Native CPU-free frame driving (Phase 9). The application supplies a reset/
  * main-entry C function and an NMI-entry C function; the runtime runs the main
  * coroutine, advances PPU/APU via translated-code timing, and dispatches the

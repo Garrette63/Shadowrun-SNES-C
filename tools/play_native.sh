@@ -14,6 +14,8 @@
 # F5 = quick save (cycles quick slots 1-2-3), F9 = quick load (most recent).
 # Escape opens the pause menu (Resume / Save Game / Load Game / Options / Controls / About / Quit).
 # Speed tiers: F1 = 1X   F2 = 2X   F3 = 3X (Options also has clickable 1X/2X/3X buttons).
+# Live play also uses a 2x CPU clock boost so busy scenes keep their full 60 Hz
+# update rate instead of hardware-accurate slowdown (SMK_FULL_SPEED=0 disables).
 # Mouse: in-game cursor follows the mouse during field play; left click = Select/Confirm/Fire
 # (plus hand action on targets), right click = toggle hand/weapon cursor mode; Jake stands still while aiming.
 # In a scripted Use-on/Give-to item-target state, the cursor shows the item graphic;

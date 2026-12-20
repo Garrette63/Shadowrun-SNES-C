@@ -89,14 +89,36 @@ extern void gen_80960B(void);
  * (SMK_FAST_UI=1/0 forces it for testing).
  * --------------------------------------------------------------------- */
 
+static bool sr_live_timing_enabled(void) {
+    return !platform_is_headless() &&
+           !getenv("SNESRECOMP_PAD_SCRIPT") &&
+           !getenv("SMK_SCRIPT");
+}
+
 static bool sr_fast_ui_enabled(void) {
     static int mode = -1;
     if (mode < 0) {
         const char *ev = getenv("SMK_FAST_UI");
         if (ev && *ev) mode = atoi(ev) != 0;
-        else mode = !platform_is_headless() &&
-                    !getenv("SNESRECOMP_PAD_SCRIPT") &&
-                    !getenv("SMK_SCRIPT");
+        else mode = sr_live_timing_enabled();
+    }
+    return mode != 0;
+}
+
+/* Full-speed live play. Some busy scenes (e.g. the crowded Anders building
+ * gunfight in save slot 10) need slightly more than one 357k-cycle NTSC frame
+ * of main-loop work; the game's NMI-synced main loop then misses a frame and
+ * drops to 30 Hz, exactly as on real hardware. Live play runs the recompiled
+ * CPU at 2x clock while the PPU/NMI/APU frame clock stays native, so those
+ * frames complete in time and the game keeps its intended 60 Hz update rate.
+ * Headless/scripted verification runs keep cycle-exact CPU timing so the
+ * framebuffer baselines are unchanged; SMK_FULL_SPEED=1/0 forces it on/off. */
+static bool sr_full_speed_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *ev = getenv("SMK_FULL_SPEED");
+        if (ev && *ev) mode = atoi(ev) != 0;
+        else mode = sr_live_timing_enabled();
     }
     return mode != 0;
 }
@@ -338,6 +360,7 @@ extern void vm_resume_register_all(void) __attribute__((weak));
 extern void sr_mouse_register(void) __attribute__((weak));
 
 void sr_native_register(void) {
+    if (sr_full_speed_enabled()) recomp_set_cpu_speed(2, 1);
     /* The call-graph pruner excludes the boot/main-thread chain and the
      * force-pruned poll/boot wait loops because genuine-CPU timing in the
      * hybrid shifts their phase. The native scheduler suspends/resumes them
