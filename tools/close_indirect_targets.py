@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Append targets of 16-bit JMP (abs,X) jump tables to the native routine list.
+"""Append targets of 16-bit JMP/JSR (abs,X) jump tables to the native routine list.
 
-The lifter emits a dispatch such as:
+The lifter emits a tail dispatch such as:
 
     func_table_call_jsr(0x800000u | g_rd16_chk(0x800000u |
                         (uint16_t)(0xB070 + g_cpu.X)));
 
+and a JSR (abs,X) dispatch such as:
+
+    { uint16_t _t = g_rd16(0x810000u | (uint16_t)(0xBD13 + g_cpu.X));
+      ... func_table_call_jsr(0x810000u | _t); ... }
+
 Those table targets are not literal direct calls, so close_native_targets.py
 cannot see them. In strict native mode a missing entry is fatal (e.g.
-$80B052 when leaving the first area, $81CF89 in the metro station). This tool
+$80B052 when leaving the first area, $81CF89 in the metro station,
+$81BA34 when using an item such as the cyberdeck on a computer). This tool
 finds each jump-table base, uses the next known routine address (or an
 explicit entry count when the table is followed by data) as the table end,
 reads all 16-bit target entries from the ROM, and appends any target not
@@ -33,6 +39,16 @@ TABLE_RE = re.compile(
     r"g_rd16_chk\(\s*(?:0x([0-9A-Fa-f]{6})u?\s*\|\s*)?"
     r"\(uint16_t\)\(\s*0x([0-9A-Fa-f]{4,6})\s*\+\s*g_cpu\.X\s*\)\s*\)\s*\)"
 )
+# JSR (abs,X): the target is loaded into a local before the frame-push call,
+# e.g. "{ uint16_t _t = g_rd16(0x810000u | (uint16_t)(0xBD13 + g_cpu.X));
+#        ... func_table_call_jsr(0x810000u | _t); ... }".
+JSR_TABLE_RE = re.compile(
+    r"(?:uint16_t|uint32_t)\s+_t\s*=\s*g_rd16\(\s*"
+    r"(?:0x([0-9A-Fa-f]{6})u?\s*\|\s*)?"
+    r"\(uint16_t\)\(\s*0x([0-9A-Fa-f]{4,6})\s*\+\s*g_cpu\.X\s*\)\s*\)\s*;"
+    r"[^\n]*?func_table_call_jsr\(\s*"
+    r"(?:0x([0-9A-Fa-f]{6})u?\s*\|\s*)?_t\s*\)"
+)
 VM_REG_RE = re.compile(
     r"func_table_register\(\s*0x([0-9A-Fa-f]{6})[uU]?\s*,\s*vm_entry_"
 )
@@ -40,8 +56,21 @@ VM_REG_RE = re.compile(
 # next-routine heuristic would overread into data. Entry counts are explicit
 # for those tables.
 TABLE_ENTRY_COUNTS = {
-    0x81D3DC: 6,  # $81CF2F's $1E state dispatch, followed by $D3E8 data table
+    0x81B32D: 7,   # $81B2C4 JSR dispatch; slot 0 skipped by BEQ, code at $B33B
+    0x81BB13: 16,  # $81BA34 JSR dispatch; 16 entries, then data tables at $BB33
+    0x81BBD8: 8,   # $81BBB3 JSR dispatch; 4 x 4-byte slots to $BBFE, then $BBE8
+    0x81BD13: 6,   # $81BD01 JSR dispatch; followed by the routine at $BD1F
+    0x81D3DC: 6,   # $81CF2F's $1E state dispatch, followed by $D3E8 data table
+    0x81EBF0: 9,   # $81EBD7 streamed-command dispatch; followed by $EC02
 }
+
+
+def table_base(prefix, offset):
+    if offset > 0xFFFF:
+        return offset
+    if prefix is not None:
+        return (int(prefix, 16) & 0xFF0000) | offset
+    return 0x800000 | offset
 
 
 def main():
@@ -72,13 +101,11 @@ def main():
         for m in TABLE_RE.finditer(text):
             prefix = m.group(1) or m.group(2)
             offset = int(m.group(3), 16)
-            if offset > 0xFFFF:
-                base = offset
-            elif prefix is not None:
-                base = (int(prefix, 16) & 0xFF0000) | offset
-            else:
-                base = 0x800000 | offset
-            table_bases.add(base)
+            table_bases.add(table_base(prefix, offset))
+        for m in JSR_TABLE_RE.finditer(text):
+            prefix = m.group(1) or m.group(3)
+            offset = int(m.group(2), 16)
+            table_bases.add(table_base(prefix, offset))
 
     entries = sorted(int(a, 16) for a in have)
     added = 0
