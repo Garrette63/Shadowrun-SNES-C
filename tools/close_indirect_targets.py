@@ -8,11 +8,13 @@ The lifter emits a dispatch such as:
 
 Those table targets are not literal direct calls, so close_native_targets.py
 cannot see them. In strict native mode a missing entry is fatal (e.g.
-$80B052 when leaving the first area). This tool finds each jump-table base,
-uses the next known routine address as the table end, reads all 16-bit target
-entries from the ROM, and appends any target not already in the list. Targets
-already registered by vm_gen.c's `vm_register_all` are skipped because the VM
-is lifted as one shared state machine.
+$80B052 when leaving the first area, $81CF89 in the metro station). This tool
+finds each jump-table base, uses the next known routine address (or an
+explicit entry count when the table is followed by data) as the table end,
+reads all 16-bit target entries from the ROM, and appends any target not
+already in the list. Targets already registered by vm_gen.c's
+`vm_register_all` are skipped because the VM is lifted as one shared state
+machine.
 
 Usage:
   close_indirect_targets.py <rom> <routines.txt> <gen.c> [more.c ...]
@@ -26,13 +28,20 @@ sys.path.insert(0, os.path.join(ROOT, "third_party", "snesrecomp", "tools"))
 import disasm65816 as d66  # noqa: E402
 
 TABLE_RE = re.compile(
-    r"func_table_call(?:_jsr)?\(\s*(?:0x800000u?\s*\|\s*)?"
-    r"g_rd16_chk\(\s*(?:0x800000u?\s*\|\s*)?"
+    r"func_table_call(?:_jsr)?\(\s*"
+    r"(?:0x([0-9A-Fa-f]{6})u?\s*\|\s*)?"
+    r"g_rd16_chk\(\s*(?:0x([0-9A-Fa-f]{6})u?\s*\|\s*)?"
     r"\(uint16_t\)\(\s*0x([0-9A-Fa-f]{4,6})\s*\+\s*g_cpu\.X\s*\)\s*\)\s*\)"
 )
 VM_REG_RE = re.compile(
     r"func_table_register\(\s*0x([0-9A-Fa-f]{6})[uU]?\s*,\s*vm_entry_"
 )
+# Some tables are immediately followed by data tables instead of code, so the
+# next-routine heuristic would overread into data. Entry counts are explicit
+# for those tables.
+TABLE_ENTRY_COUNTS = {
+    0x81D3DC: 6,  # $81CF2F's $1E state dispatch, followed by $D3E8 data table
+}
 
 
 def main():
@@ -61,9 +70,14 @@ def main():
         for m in VM_REG_RE.finditer(text):
             vm_registered.add(m.group(1).upper())
         for m in TABLE_RE.finditer(text):
-            base = int(m.group(1), 16)
-            if base <= 0xFFFF:
-                base |= 0x800000
+            prefix = m.group(1) or m.group(2)
+            offset = int(m.group(3), 16)
+            if offset > 0xFFFF:
+                base = offset
+            elif prefix is not None:
+                base = (int(prefix, 16) & 0xFF0000) | offset
+            else:
+                base = 0x800000 | offset
             table_bases.add(base)
 
     entries = sorted(int(a, 16) for a in have)
@@ -71,15 +85,17 @@ def main():
     for base in sorted(table_bases):
         bank = (base >> 16) & 0xFF
         addr = base & 0xFFFF
-        # A jump table sits between code blocks; the next known routine marks
-        # its end. Tables in this game are all small (<= 0x1000 bytes).
-        next_e = next((e for e in entries
-                       if e > base and (e >> 16) == bank and e - base <= 0x1000),
-                      None)
-        if next_e is None:
-            print(f"close_indirect_targets: no end marker for table ${base:06X}, skipped")
-            continue
-        n = (next_e - base) // 2
+        n = TABLE_ENTRY_COUNTS.get(base)
+        if n is None:
+            # A jump table sits between code blocks; the next known routine
+            # marks its end. Tables in this game are all small (<= 0x1000 bytes).
+            next_e = next((e for e in entries
+                           if e > base and (e >> 16) == bank and e - base <= 0x1000),
+                          None)
+            if next_e is None:
+                print(f"close_indirect_targets: no end marker for table ${base:06X}, skipped")
+                continue
+            n = (next_e - base) // 2
         if n <= 0 or n > 512:
             continue
         targets = []
@@ -91,7 +107,7 @@ def main():
         for t in targets:
             if not (0x8000 <= t <= 0xFFFF):
                 continue
-            cand = 0x800000 | t
+            cand = (bank << 16) | t
             cand_s = f"{cand:06X}"
             if cand_s in have or cand_s in vm_registered:
                 continue
