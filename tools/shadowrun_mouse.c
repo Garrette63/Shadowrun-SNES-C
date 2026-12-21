@@ -77,6 +77,8 @@ static bool     s_skip_prev_enter;
 static int      s_intro_skip_hold;
 static int      s_target_cancel_hold;
 static int      s_target_restore_hold;
+static int      s_spell_cancel_hold;
+static int      s_spell_cancel_btn_hold;
 static uint16_t s_target_item_kind;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
@@ -796,6 +798,8 @@ void sr_input_override(uint16_t *mask) {
         s_menu_left_latched = false;
         s_menu_hover_valid = false;
         s_prev_game_menu_loop = false;
+        s_spell_cancel_hold = 0;
+        s_spell_cancel_btn_hold = 0;
         s_move_bits = 0;
         s_cast_queue = 0;
         s_cast_gap = 0;
@@ -841,6 +845,18 @@ void sr_input_override(uint16_t *mask) {
                  * return over the NPC/object and re-acquire it before B was
                  * evaluated, confirming the held item instead of cancelling. */
                 s_target_cancel_hold = 30;
+            } else if (cur_mode == 0xFFFD && wread16(w, 0x1D7B) == 0) {
+                /* Scripted "Cast spell" target choice ($809B56): it is a
+                 * blocking loop that only exits on A/B/X/Y, treating a press
+                 * with no target under the cursor as cancel.  Locally forcing
+                 * the hand cursor would leave that loop spinning forever.
+                 * Clear the target words, suppress target rescans, and send a
+                 * confirm pulse so the loop takes its no-target cancel branch
+                 * and returns to the field script. */
+                s_spell_cancel_hold = 30;
+                s_spell_cancel_btn_hold = 2;
+                wwrite16(w, 0x01F6, 0xFFFF);
+                wwrite16(w, 0x01FA, 0xFFFF);
             } else if (s_weapon_mode || s_magic_mode) {
                 s_weapon_mode = false;
                 s_magic_mode = false;
@@ -864,6 +880,20 @@ void sr_input_override(uint16_t *mask) {
     if (!left_down) {
         s_suppress_left = false;
         s_menu_left_latched = false;
+    }
+    if (s_spell_cancel_hold > 0) {
+        if (w && cur_mode == 0xFFFD && wread16(w, 0x1D7B) == 0) {
+            wwrite16(w, 0x01F6, 0xFFFF);
+            wwrite16(w, 0x01FA, 0xFFFF);
+            if (s_spell_cancel_btn_hold > 0) {
+                *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+                s_spell_cancel_btn_hold--;
+            }
+            s_spell_cancel_hold--;
+        } else {
+            s_spell_cancel_hold = 0;
+            s_spell_cancel_btn_hold = 0;
+        }
     }
     /* Left click is the SNES A button (Select / Confirm / Fire).  In hand
      * cursor mode the game's hand/action-glove confirm is the B button, so
@@ -1044,7 +1074,7 @@ static void sr_be3d_wrapper(void) {
     /* During right-click cancellation, leave the target words cleared so the
      * choice reads the no-target cancel branch instead of re-acquiring the
      * object under the mouse pointer. */
-    if (s_target_cancel_hold > 0) return;
+    if (s_target_cancel_hold > 0 || s_spell_cancel_hold > 0) return;
     if (mouse_gameplay_active()) {
         uint8_t *w = bus_get_wram();
         if (w && cursor_mode_active(wread16(w, 0x01F4))) {
@@ -1070,7 +1100,7 @@ static void sr_be3d_wrapper(void) {
 }
 
 static void sr_bc8e_wrapper(void) {
-    if (s_target_cancel_hold > 0) return;
+    if (s_target_cancel_hold > 0 || s_spell_cancel_hold > 0) return;
     if (mouse_gameplay_active()) {
         uint8_t *w = bus_get_wram();
         if (w) {
