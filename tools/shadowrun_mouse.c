@@ -87,6 +87,7 @@ static uint16_t s_target_item_kind;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
 static bool     s_script_targeting;
+static uint64_t s_script_target_frame;
 
 static uint16_t wread16(const uint8_t *w, uint32_t a) {
     return (uint16_t)(w[a] | ((uint16_t)w[a + 1] << 8));
@@ -770,6 +771,16 @@ void sr_input_override(uint16_t *mask) {
      * behind, and they may run while the field script is still live. */
     bool game_menu_loop = sr_game_menu_loop_active();
     bool menu_entry = game_menu_loop && !s_prev_game_menu_loop;
+    /* The scripted selection commands live across frame boundaries, where the
+     * native runtime unwinds their C call stack via longjmp.  Clear the flag
+     * from observable game state instead of wrapper cleanup: once the hand
+     * cursor has been put away after a couple of frames, or the normal field
+     * input script runs again, the selection loop is over. */
+    if (s_script_targeting && cur_mode == 0 &&
+        s_have_gameplay_frame && s_frame > s_script_target_frame + 1u &&
+        !game_menu_loop) {
+        s_script_targeting = false;
+    }
     bool gameplay = !game_menu_loop &&
                     (field_input_live || s_script_targeting ||
                      (wram && cur_mode != 0 &&
@@ -810,6 +821,7 @@ void sr_input_override(uint16_t *mask) {
         s_menu_left_latched = false;
         s_menu_hover_valid = false;
         s_prev_game_menu_loop = false;
+        s_script_targeting = false;
         s_spell_cancel_hold = 0;
         s_spell_cancel_btn_hold = 0;
         s_move_bits = 0;
@@ -844,7 +856,7 @@ void sr_input_override(uint16_t *mask) {
             begin_hand_mode(w, was_aim && !move_held);
             cur_mode = 0xFFFF;
         }
-        if (right_new && !s_script_targeting) {
+        if (right_new) {
             if (cursor_target_mode_active(w)) {
                 /* Cancel the scripted "Use on:" / "Give to:" choice.  The actual glove
                  * position is written after the mouse cursor update below so
@@ -869,7 +881,7 @@ void sr_input_override(uint16_t *mask) {
                 s_spell_cancel_btn_hold = 2;
                 wwrite16(w, 0x01F6, 0xFFFF);
                 wwrite16(w, 0x01FA, 0xFFFF);
-            } else if (s_weapon_mode || s_magic_mode) {
+            } else if (!s_script_targeting && (s_weapon_mode || s_magic_mode)) {
                 s_weapon_mode = false;
                 s_magic_mode = false;
                 s_magic_anim_pending = false;
@@ -878,7 +890,7 @@ void sr_input_override(uint16_t *mask) {
                  * animation directly instead of resetting to idle first. */
                 begin_hand_mode(w, !move_held);
                 cur_mode = 0xFFFF;
-            } else if (begin_weapon_mode(w)) {
+            } else if (!s_script_targeting && begin_weapon_mode(w)) {
                 s_weapon_mode = true;
                 cur_mode = 0xFFFE;
             }
@@ -1263,6 +1275,9 @@ static void sr_81ac7f_wrapper(void) {
 /* Wrapper around the gameplay input script command ($80DFDE): note that field
  * control is live, then run the original routine. */
 static void sr_gameplay_wrapper(void) {
+    /* The normal field input script is running again, so any previous
+     * scripted Target / Move-to / spell-target selection loop has ended. */
+    s_script_targeting = false;
     if (!platform_is_headless()) {
         s_last_gameplay_frame = s_frame;
         s_have_gameplay_frame = true;
@@ -1275,31 +1290,27 @@ static void sr_gameplay_wrapper(void) {
  * script VM with the normal field input script paused, so flag them while the
  * blocking loop executes to keep the mouse-driven field cursor live. */
 static void sr_script_target_select_wrapper(void) {
-    bool prev = s_script_targeting;
     s_script_targeting = true;
+    s_script_target_frame = s_frame;
     gen_808D0B();
-    s_script_targeting = prev;
 }
 
 static void sr_script_target_select_c9_wrapper(void) {
-    bool prev = s_script_targeting;
     s_script_targeting = true;
+    s_script_target_frame = s_frame;
     gen_809BC3();
-    s_script_targeting = prev;
 }
 
 static void sr_script_move_destination_wrapper(void) {
-    bool prev = s_script_targeting;
     s_script_targeting = true;
+    s_script_target_frame = s_frame;
     gen_80C6F4();
-    s_script_targeting = prev;
 }
 
 static void sr_script_move_destination_flag1_wrapper(void) {
-    bool prev = s_script_targeting;
     s_script_targeting = true;
+    s_script_target_frame = s_frame;
     gen_80C6F9();
-    s_script_targeting = prev;
 }
 
 void sr_mouse_register(void) {
