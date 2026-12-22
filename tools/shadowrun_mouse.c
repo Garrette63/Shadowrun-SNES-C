@@ -88,6 +88,10 @@ static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
 static bool     s_script_targeting;
 static uint64_t s_script_target_frame;
+static bool     s_mouse_magic_menu_req;
+static uint64_t s_mouse_magic_menu_frame;
+extern void gen_80E658(void);
+extern void gen_80ECB4(void);
 
 static uint16_t wread16(const uint8_t *w, uint32_t a) {
     return (uint16_t)(w[a] | ((uint16_t)w[a + 1] << 8));
@@ -949,18 +953,48 @@ void sr_input_override(uint16_t *mask) {
         s_cast_queue = 0;
         s_cast_gap = 0;
     }
-    /* Field gameplay: a wheel notch or middle-click readies the currently
-     * selected magic, mirroring the game's X-button magic targeting setup
-     * ($80E0A3 -> $80E0DB). The magic cursor then follows the mouse and a
-     * left click casts at the target under it. Menus keep using the wheel for
-     * scrolling below. */
-    if (gameplay && w && (wheel != 0 || middle_new > 0) &&
-        !s_script_targeting &&
-        !cursor_target_mode_active(w) && !s_weapon_mode && !s_magic_mode) {
-        if (begin_magic_mode(w)) {
-            s_magic_mode = true;
-            cur_mode = 0xFFFD;
+    /* Expire a magic-menu request if the field script did not reach the
+     * status-screen dispatch it was paired with. */
+    if (s_mouse_magic_menu_req &&
+        s_frame > s_mouse_magic_menu_frame + 8u) {
+        s_mouse_magic_menu_req = false;
+        s_mouse_magic_menu_frame = 0;
+    }
+    /* Field gameplay wheel gestures both use the field Y ($4000) status-screen
+     * path ($80EA58), which opens on the Items submenu ($80E53C):
+     *   scroll up   -> Items / use-item list
+     *   scroll down -> flag $80ECB4 dispatch to route to Magic ($80E658)
+     * The wrapper around $80ECB4 consumes the flag only for that status menu
+     * jump, so the physical Y button still opens Items normally. */
+    if (gameplay && w && wheel != 0 &&
+        !s_script_targeting && !cursor_target_mode_active(w)) {
+        *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
+        if (wheel < 0) {
+            s_mouse_magic_menu_req = true;
+            s_mouse_magic_menu_frame = s_frame;
+        } else {
+            s_mouse_magic_menu_req = false;
+            s_mouse_magic_menu_frame = 0;
         }
+        s_weapon_mode = false;
+        s_magic_mode = false;
+        s_magic_anim_pending = false;
+    }
+    /* Middle-click casts the currently equipped spell.  If the magic cursor
+     * is not up yet, enter the game's X-button magic targeting setup first and
+     * queue one X cast pulse for the following frame. */
+    if (gameplay && w && middle_new > 0 &&
+        !s_script_targeting && !cursor_target_mode_active(w) &&
+        !s_weapon_mode) {
+        if (!magic_targeting) {
+            if (begin_magic_mode(w)) {
+                s_magic_mode = true;
+                cur_mode = 0xFFFD;
+                magic_targeting = true;
+                s_cast_gap = 0;
+            }
+        }
+        if (magic_targeting) s_cast_queue = 1;
     }
     /* Modal-menu mouse support: hovering a row moves the game's own selection
      * through the same D-pad pulses the wheel uses (so the arrow redraws), and
@@ -1272,6 +1306,21 @@ static void sr_81ac7f_wrapper(void) {
     gen_81AC7F();
 }
 
+/* Status-screen jump-table dispatch ($80ECB4 -> JMP ($ECF8,X)).  The field Y
+ * button enters the status screen with X=2, which normally selects the Items
+ * submenu at $80E53C.  A mouse-wheel-down request instead dispatches to the
+ * Magic submenu at $80E658; all other status menu jumps stay untouched. */
+static void sr_status_jump_wrapper(void) {
+    if (s_mouse_magic_menu_req &&
+        s_frame <= s_mouse_magic_menu_frame + 8u) {
+        s_mouse_magic_menu_req = false;
+        s_mouse_magic_menu_frame = 0;
+        func_table_call_jsr(0x80E658u);
+        return;
+    }
+    gen_80ECB4();
+}
+
 /* Wrapper around the gameplay input script command ($80DFDE): note that field
  * control is live, then run the original routine. */
 static void sr_gameplay_wrapper(void) {
@@ -1319,6 +1368,7 @@ void sr_mouse_register(void) {
     func_table_register(0x80C6F4u, sr_script_move_destination_wrapper);
     func_table_register(0x80C6F9u, sr_script_move_destination_flag1_wrapper);
     func_table_register(0x80DFDEu, sr_gameplay_wrapper);
+    func_table_register(0x80ECB4u, sr_status_jump_wrapper);
     func_table_register(0x80BE3Du, sr_be3d_wrapper);
     func_table_register(0x80BC8Eu, sr_bc8e_wrapper);
     func_table_register(0x80DF35u, sr_df35_wrapper);
