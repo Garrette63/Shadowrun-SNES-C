@@ -358,6 +358,70 @@ extern void gen_resume_register_all(void) __attribute__((weak));
 extern void vm_register_all(void) __attribute__((weak));
 extern void vm_resume_register_all(void) __attribute__((weak));
 extern void sr_mouse_register(void) __attribute__((weak));
+extern void vm_fn_808691(void) __attribute__((weak));
+
+/* Slimey Toxic Wastes (actor kind $69) normally reject all damage: their
+ * scripts set actor flag word $1474 to $0140, which omits the "can be hurt"
+ * bit $2000 checked by the shared damage routine at $808691.  The Green
+ * Bottle/Toxic Dissolver instead marks the slime's per-type state record
+ * ($13C4 -> record, byte +1 bit $80), which its script notices and uses to
+ * run the removal path.  Let damage through for slimes and, once its health
+ * byte (record +2) reaches zero, apply the same collected/dead marker so the
+ * slime's own script removes it. */
+static void sr_damage_wrapper(void) {
+    static const uint32_t kActorKindBase = 0x3F04u;
+    static const uint32_t kActorFlagsBase = 0x1474u;
+    static const uint32_t kActorRecordBase = 0x13C4u;
+    static const uint32_t kHitResultOffset = 0x00B4u;
+    static const uint16_t kSlimeKind = 0x0069u;
+    static const uint16_t kDamageableFlag = 0x2000u;
+    static const uint8_t kCollectedBit = 0x80u;
+
+    uint8_t *w = bus_get_wram();
+    uint16_t actor = g_cpu.X;
+    bool slime = false;
+    bool patched_flags = false;
+    uint16_t actor_flags = 0;
+    uint16_t rec = 0;
+    uint8_t health_before = 0;
+    uint16_t hit_result_before = 0;
+    uint32_t hit_result_off = (uint32_t)((g_cpu.DP + kHitResultOffset) & 0xFFFFu);
+
+    if (w && actor < 0x58u &&
+        sr_wram_rd16(w, kActorKindBase + actor) == kSlimeKind) {
+        slime = true;
+        actor_flags = sr_wram_rd16(w, kActorFlagsBase + actor);
+        if ((actor_flags & kDamageableFlag) == 0) {
+            sr_wram_wr16(w, kActorFlagsBase + actor,
+                         (uint16_t)(actor_flags | kDamageableFlag));
+            patched_flags = true;
+        }
+        rec = sr_wram_rd16(w, kActorRecordBase + actor);
+        if (rec != 0 && (uint32_t)rec + 2u < 0x20000u) {
+            health_before = w[rec + 2u];
+        }
+        hit_result_before = sr_wram_rd16(w, hit_result_off);
+    }
+
+    if (vm_fn_808691) vm_fn_808691();
+
+    if (w && slime) {
+        if (patched_flags) {
+            sr_wram_wr16(w, kActorFlagsBase + actor, actor_flags);
+        }
+        if (rec != 0 && (uint32_t)rec + 2u < 0x20000u) {
+            uint8_t health_after = w[rec + 2u];
+            uint16_t hit_result_after = sr_wram_rd16(w, hit_result_off);
+            bool killed = (health_after == 0u) &&
+                          (health_before != 0u ||
+                           (hit_result_after == 0xFFFFu &&
+                            hit_result_before != 0xFFFFu));
+            if (killed) {
+                w[rec + 1u] |= kCollectedBit;
+            }
+        }
+    }
+}
 
 void sr_native_register(void) {
     if (sr_full_speed_enabled()) recomp_set_cpu_speed(2, 1);
@@ -381,6 +445,7 @@ void sr_native_register(void) {
     if (gen_resume_register_all) gen_resume_register_all();
     if (vm_register_all) vm_register_all();
     if (vm_resume_register_all) vm_resume_register_all();
+    if (vm_fn_808691) func_table_register(0x808691u, sr_damage_wrapper);
     if (sr_mouse_register) sr_mouse_register();
 }
 
