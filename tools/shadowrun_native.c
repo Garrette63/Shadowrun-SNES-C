@@ -360,12 +360,20 @@ extern void vm_resume_register_all(void) __attribute__((weak));
 extern void sr_mouse_register(void) __attribute__((weak));
 extern void vm_fn_808691(void) __attribute__((weak));
 extern void gen_808CCF(void) __attribute__((weak));
+extern void gen_80A7C2(void) __attribute__((weak));
+extern void gen_80A912(void) __attribute__((weak));
+extern void gen_80AA3C(void) __attribute__((weak));
 
 #define SR_SLIME_KIND              0x0069u
 #define SR_SLIME_HURTABLE_FLAG     0x2000u
 #define SR_SLIME_SPELL_TARGET_FLAG 0x0004u
 #define SR_SLIME_RESPAWN_SLOTS     8
 #define SR_SLIME_RESPAWN_FRAMES    300u
+#define SR_SLIME_RESPAWN_HEALTH    1u
+#define SR_SLIME_CUE_KIND          0x00DAu
+#define SR_SLIME_CUE_SCRIPT        0x007Du
+#define SR_SLIME_CUE_ANIM          0u
+#define SR_SLIME_CUE_FRAME         0u
 
 #define SR_ACTIVE_LAST   0x14CCu
 #define SR_ACTIVE_LIST   0x14CEu
@@ -385,8 +393,6 @@ extern void gen_808CCF(void) __attribute__((weak));
 #define SR_ACTOR_VY          0x0D94u
 #define SR_ACTOR_VZ          0x0DECu
 #define SR_ACTOR_SORT        0x0FA4u
-#define SR_ACTOR_SAVED_FLAGS 0x416Cu
-#define SR_ACTOR_SAVED_SORT  0x41C4u
 
 typedef struct {
     bool active;
@@ -530,8 +536,6 @@ static void sr_hide_slime(uint8_t *w, uint16_t actor, uint8_t health) {
     sr_wram_wr16(w, SR_ACTOR_VX + actor, x);
     sr_wram_wr16(w, SR_ACTOR_VY + actor, y);
     sr_wram_wr16(w, SR_ACTOR_VZ + actor, z);
-    sr_wram_wr16(w, SR_ACTOR_SAVED_FLAGS + actor, flags);
-    sr_wram_wr16(w, SR_ACTOR_SAVED_SORT + actor, sort);
     sr_wram_wr16(w, SR_ACTOR_SORT + actor,
                  (uint16_t)(0x8000u | SR_SLIME_RESPAWN_FRAMES));
     sr_wram_wr16(w, SR_ACTOR_X + actor, 0x7000u);
@@ -573,11 +577,51 @@ static void sr_respawn_slime(uint8_t *w, SrSlimeRespawn *slot) {
     sr_wram_wr16(w, SR_ACTOR_VY + actor, 0);
     sr_wram_wr16(w, SR_ACTOR_VZ + actor, 0);
     sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor,
-                 (uint16_t)(slot->flags & ~SR_SLIME_HURTABLE_FLAG));
+                 (uint16_t)((slot->flags | 0x8000u |
+                             SR_SLIME_SPELL_TARGET_FLAG) &
+                            ~SR_SLIME_HURTABLE_FLAG));
     sr_wram_wr16(w, SR_ACTOR_SORT + actor, slot->sort);
     sr_list_add(w, SR_ACTIVE_LAST, SR_ACTIVE_LIST, actor, 0x56u);
     sr_list_add(w, SR_COMBAT_LAST, SR_COMBAT_LIST, actor, 0x16u);
     slot->active = false;
+}
+
+static bool sr_respawn_cue_due(uint32_t frames_left) {
+    return frames_left == 120u || frames_left == 96u ||
+           frames_left == 72u || frames_left == 48u || frames_left == 24u;
+}
+
+static void sr_spawn_respawn_cue(uint8_t *w, const SrSlimeRespawn *slot) {
+    if (!gen_80A7C2) return;
+    SnesCpu saved = g_cpu;
+    uint8_t saved_dp[0x0Cu];
+    for (unsigned i = 0; i < sizeof(saved_dp); i++) saved_dp[i] = w[i];
+
+    /* The game's heal effect (kind $DA, animation 0) is a small cluster of
+     * sparkles.  Reuse it with the neutral wait/despawn script $7D so the
+     * respawn point visibly shimmers before the slime returns. */
+    g_cpu.DP = 0;
+    g_cpu.flag_M = false;
+    g_cpu.flag_X = false;
+    sr_wram_wr16(w, 0x00u, SR_SLIME_CUE_KIND);
+    sr_wram_wr16(w, 0x02u, (uint16_t)((slot->x + 2u) >> 2));
+    sr_wram_wr16(w, 0x04u, (uint16_t)((slot->y + 2u) >> 2));
+    sr_wram_wr16(w, 0x06u, (uint16_t)((slot->z + 2u) >> 2));
+    sr_wram_wr16(w, 0x08u, SR_SLIME_CUE_SCRIPT);
+    gen_80A7C2();
+    uint16_t cue_actor = sr_wram_rd16(w, 0x00u);
+    if (gen_80A912 && gen_80AA3C && cue_actor < 0x58u) {
+        g_cpu.DP = 0;
+        sr_wram_wr16(w, 0x00u, cue_actor);
+        sr_wram_wr16(w, 0x02u, SR_SLIME_CUE_ANIM);
+        gen_80A912();
+        g_cpu.DP = 0;
+        sr_wram_wr16(w, 0x00u, cue_actor);
+        sr_wram_wr16(w, 0x02u, SR_SLIME_CUE_FRAME);
+        gen_80AA3C();
+    }
+    for (unsigned i = 0; i < sizeof(saved_dp); i++) w[i] = saved_dp[i];
+    g_cpu = saved;
 }
 
 static void sr_slime_respawn_tick(void) {
@@ -615,9 +659,9 @@ static void sr_slime_respawn_tick(void) {
                 .x = sr_wram_rd16(w, SR_ACTOR_VX + actor),
                 .y = sr_wram_rd16(w, SR_ACTOR_VY + actor),
                 .z = sr_wram_rd16(w, SR_ACTOR_VZ + actor),
-                .flags = sr_wram_rd16(w, SR_ACTOR_SAVED_FLAGS + actor),
-                .sort = sr_wram_rd16(w, SR_ACTOR_SAVED_SORT + actor),
-                .health = 0,
+                .flags = sr_wram_rd16(w, SR_ACTOR_FLAGS_BASE + actor),
+                .sort = 0,
+                .health = SR_SLIME_RESPAWN_HEALTH,
                 .frames_left = (uint32_t)(sort & 0x7FFFu),
             };
             break;
@@ -653,6 +697,9 @@ static void sr_slime_respawn_tick(void) {
         }
 
         if (slot->frames_left > 0) {
+            if (sr_respawn_cue_due(slot->frames_left)) {
+                sr_spawn_respawn_cue(w, slot);
+            }
             slot->frames_left--;
             sr_wram_wr16(w, SR_ACTOR_SORT + actor,
                          (uint16_t)(0x8000u | (slot->frames_left & 0x7FFFu)));
