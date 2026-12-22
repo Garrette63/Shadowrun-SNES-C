@@ -974,7 +974,30 @@ void sr_wide_oam_store_x_dp(uint32_t byte_addr, uint16_t dp_addr) {
     sr_wide_oam_store_x_common(byte_addr, native_x);
 }
 
+static bool sr_valid_nmi_handler(uint32_t target) {
+    uint8_t bank = (uint8_t)(target >> 16);
+    uint16_t addr = (uint16_t)target;
+    /* Native handlers live in the LoROM fast-mirror banks ($80-$9F) above
+     * $8000.  A corrupted pointer (e.g. from a stale stream/UI transition or
+     * interrupted scratch write) otherwise reaches func_table_call and aborts
+     * the process. */
+    return bank >= 0x80u && bank <= 0x9Fu && addr >= 0x8000u;
+}
+
 void sr_native_nmi(void) {
+    uint8_t *w = bus_get_wram();
+    if (w) {
+        uint32_t handler = (uint32_t)w[0x006Eu] |
+                           ((uint32_t)w[0x006Fu] << 8) |
+                           ((uint32_t)w[0x0070u] << 16);
+        if (!sr_valid_nmi_handler(handler)) {
+            SR_LOG_WARN("sr: invalid NMI handler $%06X; restoring $80C122",
+                        handler);
+            w[0x006Eu] = 0x22u;
+            w[0x006Fu] = 0xC1u;
+            w[0x0070u] = 0x80u;
+        }
+    }
     sr_slime_respawn_tick();
     recomp_native_set_pc(0x00C0E2u);
 }

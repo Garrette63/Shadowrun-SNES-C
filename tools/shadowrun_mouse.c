@@ -36,6 +36,10 @@ extern void gen_80DF35(void);
 extern void gen_80DE91(void);
 extern void gen_80A912(void);
 extern void gen_80C03B(void);
+extern void gen_808D0B(void);
+extern void gen_809BC3(void);
+extern void gen_80C6F4(void);
+extern void gen_80C6F9(void);
 extern bool sr_game_menu_loop_active(void);
 extern void gen_81AC79(void);
 extern void gen_81AC6B(void);
@@ -82,6 +86,7 @@ static int      s_spell_cancel_btn_hold;
 static uint16_t s_target_item_kind;
 static int      s_wide_cursor_x = 176;
 static int      s_wide_cursor_y = 112;
+static bool     s_script_targeting;
 
 static uint16_t wread16(const uint8_t *w, uint32_t a) {
     return (uint16_t)(w[a] | ((uint16_t)w[a + 1] << 8));
@@ -182,6 +187,11 @@ static bool cursor_target_mode_active(const uint8_t *w) {
  * the cursor. */
 static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
     if (sr_game_menu_loop_active()) return false;
+    /* Companion "Target" ($808D0B) and "Move to" ($80C6F4) commands run a
+     * blocking hand-cursor selection loop inside the script VM while the
+     * normal field input script is paused.  Keep the mouse cursor live for
+     * those deliberate target/destination choices. */
+    if (s_script_targeting) return true;
     if (cursor_target_mode_active(w)) return true;
     if (!s_have_gameplay_frame) return false;
     if ((s_frame - s_last_gameplay_frame) <= 4) return true;
@@ -199,6 +209,7 @@ static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
 static bool mouse_gameplay_active(void) {
     if (!platform_mouse_input_enabled() || platform_is_headless()) return false;
     uint8_t *w = bus_get_wram();
+    if (s_script_targeting) return true;
     if (cursor_target_mode_active(w)) return true;
     if (!s_have_gameplay_frame) return false;
     uint16_t mode = w ? wread16(w, 0x01F4) : 0;
@@ -760,8 +771,9 @@ void sr_input_override(uint16_t *mask) {
     bool game_menu_loop = sr_game_menu_loop_active();
     bool menu_entry = game_menu_loop && !s_prev_game_menu_loop;
     bool gameplay = !game_menu_loop &&
-                    (field_input_live || (wram && cur_mode != 0 &&
-                                          field_layer_active(cur_mode, wram)));
+                    (field_input_live || s_script_targeting ||
+                     (wram && cur_mode != 0 &&
+                      field_layer_active(cur_mode, wram)));
     /* Hide a stale field cursor when first entering a modal menu.  Do not keep
      * clearing on every frame of the menu's post-exit grace window: the game
      * script can set a fresh cursor mode (e.g. the Cast-spell target mode uses
@@ -832,7 +844,7 @@ void sr_input_override(uint16_t *mask) {
             begin_hand_mode(w, was_aim && !move_held);
             cur_mode = 0xFFFF;
         }
-        if (right_new) {
+        if (right_new && !s_script_targeting) {
             if (cursor_target_mode_active(w)) {
                 /* Cancel the scripted "Use on:" / "Give to:" choice.  The actual glove
                  * position is written after the mouse cursor update below so
@@ -931,6 +943,7 @@ void sr_input_override(uint16_t *mask) {
      * left click casts at the target under it. Menus keep using the wheel for
      * scrolling below. */
     if (gameplay && w && (wheel != 0 || middle_new > 0) &&
+        !s_script_targeting &&
         !cursor_target_mode_active(w) && !s_weapon_mode && !s_magic_mode) {
         if (begin_magic_mode(w)) {
             s_magic_mode = true;
@@ -1257,7 +1270,43 @@ static void sr_gameplay_wrapper(void) {
     gen_80DFDE();
 }
 
+/* $808D0B is the scripted companion "Target" hand-cursor selection loop and
+ * $80C6F4 is the "Move to" destination selection loop.  Both run inside the
+ * script VM with the normal field input script paused, so flag them while the
+ * blocking loop executes to keep the mouse-driven field cursor live. */
+static void sr_script_target_select_wrapper(void) {
+    bool prev = s_script_targeting;
+    s_script_targeting = true;
+    gen_808D0B();
+    s_script_targeting = prev;
+}
+
+static void sr_script_target_select_c9_wrapper(void) {
+    bool prev = s_script_targeting;
+    s_script_targeting = true;
+    gen_809BC3();
+    s_script_targeting = prev;
+}
+
+static void sr_script_move_destination_wrapper(void) {
+    bool prev = s_script_targeting;
+    s_script_targeting = true;
+    gen_80C6F4();
+    s_script_targeting = prev;
+}
+
+static void sr_script_move_destination_flag1_wrapper(void) {
+    bool prev = s_script_targeting;
+    s_script_targeting = true;
+    gen_80C6F9();
+    s_script_targeting = prev;
+}
+
 void sr_mouse_register(void) {
+    func_table_register(0x808D0Bu, sr_script_target_select_wrapper);
+    func_table_register(0x809BC3u, sr_script_target_select_c9_wrapper);
+    func_table_register(0x80C6F4u, sr_script_move_destination_wrapper);
+    func_table_register(0x80C6F9u, sr_script_move_destination_flag1_wrapper);
     func_table_register(0x80DFDEu, sr_gameplay_wrapper);
     func_table_register(0x80BE3Du, sr_be3d_wrapper);
     func_table_register(0x80BC8Eu, sr_bc8e_wrapper);
