@@ -359,67 +359,398 @@ extern void vm_register_all(void) __attribute__((weak));
 extern void vm_resume_register_all(void) __attribute__((weak));
 extern void sr_mouse_register(void) __attribute__((weak));
 extern void vm_fn_808691(void) __attribute__((weak));
+extern void gen_808CCF(void) __attribute__((weak));
+
+#define SR_SLIME_KIND              0x0069u
+#define SR_SLIME_HURTABLE_FLAG     0x2000u
+#define SR_SLIME_SPELL_TARGET_FLAG 0x0004u
+#define SR_SLIME_RESPAWN_SLOTS     8
+#define SR_SLIME_RESPAWN_FRAMES    300u
+
+#define SR_ACTIVE_LAST   0x14CCu
+#define SR_ACTIVE_LIST   0x14CEu
+#define SR_COMBAT_LAST   0x1FCCu
+#define SR_COMBAT_LIST   0x1FCEu
+#define SR_MAP_ID_ADDR   0x2DE2u
+
+#define SR_ACTOR_KIND_BASE   0x3F04u
+#define SR_ACTOR_FLAGS_BASE  0x1474u
+#define SR_ACTOR_RECORD_BASE 0x13C4u
+#define SR_ACTOR_TYPE_BASE   0x1526u
+#define SR_ACTOR_SCRIPT_BASE 0x136Cu
+#define SR_ACTOR_X           0x0E44u
+#define SR_ACTOR_Y           0x0E9Cu
+#define SR_ACTOR_Z           0x0EF4u
+#define SR_ACTOR_VX          0x0D3Cu
+#define SR_ACTOR_VY          0x0D94u
+#define SR_ACTOR_VZ          0x0DECu
+#define SR_ACTOR_SORT        0x0FA4u
+#define SR_ACTOR_SAVED_FLAGS 0x416Cu
+#define SR_ACTOR_SAVED_SORT  0x41C4u
+
+typedef struct {
+    bool active;
+    uint16_t actor;
+    uint16_t map_id;
+    uint16_t record;
+    uint16_t type_id;
+    uint16_t script_slot;
+    uint16_t x, y, z;
+    uint16_t flags;
+    uint16_t sort;
+    uint8_t health;
+    uint32_t frames_left;
+} SrSlimeRespawn;
+
+static SrSlimeRespawn s_slime_respawns[SR_SLIME_RESPAWN_SLOTS];
+
+static bool sr_actor_in_list(const uint8_t *w, uint32_t last_addr,
+                             uint32_t list_addr, uint16_t actor,
+                             uint16_t max_last) {
+    uint16_t last = sr_wram_rd16(w, last_addr);
+    if (last & 0x8000u) return false;
+    if (last > max_last) last = max_last;
+    for (uint16_t off = 0; off <= last; off += 2u) {
+        if (sr_wram_rd16(w, list_addr + off) == actor) return true;
+    }
+    return false;
+}
+
+static bool sr_list_remove(uint8_t *w, uint32_t last_addr, uint32_t list_addr,
+                           uint16_t actor, uint16_t max_last) {
+    uint16_t last = sr_wram_rd16(w, last_addr);
+    if (last & 0x8000u) return false;
+    if (last > max_last) last = max_last;
+    for (uint16_t off = 0; off <= last; off += 2u) {
+        if (sr_wram_rd16(w, list_addr + off) != actor) continue;
+        for (uint16_t j = off; j < last; j += 2u) {
+            sr_wram_wr16(w, list_addr + j,
+                         sr_wram_rd16(w, list_addr + j + 2u));
+        }
+        sr_wram_wr16(w, last_addr, (uint16_t)(last - 2u));
+        return true;
+    }
+    return false;
+}
+
+static bool sr_list_add(uint8_t *w, uint32_t last_addr, uint32_t list_addr,
+                        uint16_t actor, uint16_t max_last) {
+    if (sr_actor_in_list(w, last_addr, list_addr, actor, max_last)) return true;
+    uint16_t last = sr_wram_rd16(w, last_addr);
+    uint16_t off;
+    if (last & 0x8000u) {
+        off = 0;
+    } else {
+        if (last > max_last) last = max_last;
+        if (last + 2u > max_last) return false;
+        off = (uint16_t)(last + 2u);
+    }
+    sr_wram_wr16(w, list_addr + off, actor);
+    sr_wram_wr16(w, last_addr, off);
+    return true;
+}
+
+static bool sr_actor_active(const uint8_t *w, uint16_t actor) {
+    return sr_actor_in_list(w, SR_ACTIVE_LAST, SR_ACTIVE_LIST, actor, 0x56u);
+}
+
+static bool sr_spell_damage_context(const uint8_t *w) {
+    static const struct { uint8_t bank; uint16_t code; } kSpellScripts[] = {
+        {0x83u, 0xDFE4u}, /* Powerball (player) */
+        {0x83u, 0xE06Fu}, /* Heal */
+        {0x83u, 0xE10Du}, /* Invisibility */
+        {0x83u, 0xE17Du}, /* Armor */
+        {0x83u, 0xE333u}, /* Summon spirit (player) */
+        {0x83u, 0xE4ACu}, /* Freeze */
+        {0x82u, 0xFDF2u}, /* Powerball (companion) */
+        {0x82u, 0xFE7Bu}, /* Heal (companion) */
+        {0x82u, 0xFF19u}, /* Invisibility (companion) */
+        {0x83u, 0xDBC5u}, /* Armor (companion) */
+        {0x83u, 0xDD85u}, /* Summon spirit (companion) */
+        {0x83u, 0xDEF3u}, /* Freeze (companion) */
+    };
+    uint16_t slot = sr_wram_rd16(w, 0x026Cu);
+    if (slot >= 0x58u) return false;
+    uint16_t base = sr_wram_rd16(w, 0x026Eu + slot);
+    if (base >= 0x1FFFCu) return false;
+    uint8_t bank = w[base + 2u];
+    uint16_t code = sr_wram_rd16(w, base);
+    for (unsigned i = 0; i < sizeof(kSpellScripts) / sizeof(kSpellScripts[0]); i++) {
+        if (kSpellScripts[i].bank == bank && kSpellScripts[i].code == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static SrSlimeRespawn *sr_find_respawn(uint16_t actor) {
+    for (int i = 0; i < SR_SLIME_RESPAWN_SLOTS; i++) {
+        if (s_slime_respawns[i].active &&
+            s_slime_respawns[i].actor == actor) {
+            return &s_slime_respawns[i];
+        }
+    }
+    return NULL;
+}
+
+static void sr_clear_controller_death_event(uint8_t *w, uint16_t script_slot) {
+    uint16_t s = script_slot;
+    for (int guard = 0; guard < 32 && s < 0x58u; guard++) {
+        uint16_t events = sr_wram_rd16(w, 0x0C7Eu + s);
+        if (events & 0x0800u) {
+            sr_wram_wr16(w, 0x0C7Eu + s, (uint16_t)(events & ~0x0800u));
+        }
+        int16_t wait = (int16_t)sr_wram_rd16(w, 0x0BBEu + s);
+        if (wait >= 0) break;
+        uint16_t next = sr_wram_rd16(w, 0x038Eu + s);
+        if (next >= 0x58u || next == s) break;
+        s = next;
+    }
+}
+
+static void sr_hide_slime(uint8_t *w, uint16_t actor, uint8_t health) {
+    SrSlimeRespawn *slot = NULL;
+    for (int i = 0; i < SR_SLIME_RESPAWN_SLOTS; i++) {
+        if (!s_slime_respawns[i].active) {
+            slot = &s_slime_respawns[i];
+            break;
+        }
+    }
+    if (!slot) return;
+
+    uint16_t script_slot = sr_wram_rd16(w, SR_ACTOR_SCRIPT_BASE + actor);
+    uint16_t x = sr_wram_rd16(w, SR_ACTOR_X + actor);
+    uint16_t y = sr_wram_rd16(w, SR_ACTOR_Y + actor);
+    uint16_t z = sr_wram_rd16(w, SR_ACTOR_Z + actor);
+    uint16_t flags = sr_wram_rd16(w, SR_ACTOR_FLAGS_BASE + actor);
+    uint16_t sort = sr_wram_rd16(w, SR_ACTOR_SORT + actor);
+
+    /* Keep the original placement in actor fields that remain part of the
+     * savestate, so a savestate made during the respawn delay can recover. */
+    sr_wram_wr16(w, SR_ACTOR_VX + actor, x);
+    sr_wram_wr16(w, SR_ACTOR_VY + actor, y);
+    sr_wram_wr16(w, SR_ACTOR_VZ + actor, z);
+    sr_wram_wr16(w, SR_ACTOR_SAVED_FLAGS + actor, flags);
+    sr_wram_wr16(w, SR_ACTOR_SAVED_SORT + actor, sort);
+    sr_wram_wr16(w, SR_ACTOR_SORT + actor,
+                 (uint16_t)(0x8000u | SR_SLIME_RESPAWN_FRAMES));
+    sr_wram_wr16(w, SR_ACTOR_X + actor, 0x7000u);
+    sr_wram_wr16(w, SR_ACTOR_Y + actor, 0x7000u);
+    sr_wram_wr16(w, SR_ACTOR_Z + actor, 0x0100u);
+
+    sr_list_remove(w, SR_ACTIVE_LAST, SR_ACTIVE_LIST, actor, 0x56u);
+    sr_list_remove(w, SR_COMBAT_LAST, SR_COMBAT_LIST, actor, 0x16u);
+    if (script_slot < 0x58u) {
+        sr_clear_controller_death_event(w, script_slot);
+    }
+
+    *slot = (SrSlimeRespawn){
+        .active = true,
+        .actor = actor,
+        .map_id = sr_wram_rd16(w, SR_MAP_ID_ADDR),
+        .record = sr_wram_rd16(w, SR_ACTOR_RECORD_BASE + actor),
+        .type_id = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + actor),
+        .script_slot = script_slot,
+        .x = x,
+        .y = y,
+        .z = z,
+        .flags = flags,
+        .sort = sort,
+        .health = health,
+        .frames_left = SR_SLIME_RESPAWN_FRAMES,
+    };
+}
+
+static void sr_respawn_slime(uint8_t *w, SrSlimeRespawn *slot) {
+    uint16_t actor = slot->actor;
+    if (slot->record != 0 && (uint32_t)slot->record + 2u < 0x20000u) {
+        w[slot->record + 2u] = slot->health;
+    }
+    sr_wram_wr16(w, SR_ACTOR_X + actor, slot->x);
+    sr_wram_wr16(w, SR_ACTOR_Y + actor, slot->y);
+    sr_wram_wr16(w, SR_ACTOR_Z + actor, slot->z);
+    sr_wram_wr16(w, SR_ACTOR_VX + actor, 0);
+    sr_wram_wr16(w, SR_ACTOR_VY + actor, 0);
+    sr_wram_wr16(w, SR_ACTOR_VZ + actor, 0);
+    sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor,
+                 (uint16_t)(slot->flags & ~SR_SLIME_HURTABLE_FLAG));
+    sr_wram_wr16(w, SR_ACTOR_SORT + actor, slot->sort);
+    sr_list_add(w, SR_ACTIVE_LAST, SR_ACTIVE_LIST, actor, 0x56u);
+    sr_list_add(w, SR_COMBAT_LAST, SR_COMBAT_LIST, actor, 0x16u);
+    slot->active = false;
+}
+
+static void sr_slime_respawn_tick(void) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    uint16_t map_id = sr_wram_rd16(w, SR_MAP_ID_ADDR);
+
+    /* Slimes normally omit the $8000 "valid spell target" flag.  Keep it set
+     * while they are active so magic targeting and spell area damage work. */
+    for (uint16_t actor = 0; actor < 0x58u; actor += 2u) {
+        if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) != SR_SLIME_KIND) continue;
+        if (!sr_actor_active(w, actor)) continue;
+        uint16_t flags = sr_wram_rd16(w, SR_ACTOR_FLAGS_BASE + actor);
+        if (!(flags & 0x8000u)) {
+            sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor,
+                         (uint16_t)(flags | 0x8000u));
+        }
+    }
+
+    /* Recover a hidden slime from a savestate if the RAM table was lost. */
+    for (uint16_t actor = 0; actor < 0x58u; actor += 2u) {
+        if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) != SR_SLIME_KIND) continue;
+        uint16_t sort = sr_wram_rd16(w, SR_ACTOR_SORT + actor);
+        if (!(sort & 0x8000u) || sr_actor_active(w, actor)) continue;
+        if (sr_find_respawn(actor)) continue;
+        for (int i = 0; i < SR_SLIME_RESPAWN_SLOTS; i++) {
+            if (s_slime_respawns[i].active) continue;
+            s_slime_respawns[i] = (SrSlimeRespawn){
+                .active = true,
+                .actor = actor,
+                .map_id = map_id,
+                .record = sr_wram_rd16(w, SR_ACTOR_RECORD_BASE + actor),
+                .type_id = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + actor),
+                .script_slot = sr_wram_rd16(w, SR_ACTOR_SCRIPT_BASE + actor),
+                .x = sr_wram_rd16(w, SR_ACTOR_VX + actor),
+                .y = sr_wram_rd16(w, SR_ACTOR_VY + actor),
+                .z = sr_wram_rd16(w, SR_ACTOR_VZ + actor),
+                .flags = sr_wram_rd16(w, SR_ACTOR_SAVED_FLAGS + actor),
+                .sort = sr_wram_rd16(w, SR_ACTOR_SAVED_SORT + actor),
+                .health = 0,
+                .frames_left = (uint32_t)(sort & 0x7FFFu),
+            };
+            break;
+        }
+    }
+
+    for (int i = 0; i < SR_SLIME_RESPAWN_SLOTS; i++) {
+        SrSlimeRespawn *slot = &s_slime_respawns[i];
+        if (!slot->active) continue;
+        uint16_t actor = slot->actor;
+
+        if (slot->map_id != map_id) {
+            if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) == SR_SLIME_KIND) {
+                sr_list_remove(w, SR_ACTIVE_LAST, SR_ACTIVE_LIST, actor, 0x56u);
+                sr_list_remove(w, SR_COMBAT_LAST, SR_COMBAT_LIST, actor, 0x16u);
+                sr_wram_wr16(w, SR_ACTOR_KIND_BASE + actor, 0xFFFFu);
+                sr_wram_wr16(w, SR_ACTOR_SCRIPT_BASE + actor, 0xFFFFu);
+            }
+            slot->active = false;
+            continue;
+        }
+
+        if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) != SR_SLIME_KIND ||
+            sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + actor) != slot->type_id ||
+            sr_wram_rd16(w, SR_ACTOR_RECORD_BASE + actor) != slot->record ||
+            sr_wram_rd16(w, SR_ACTOR_SCRIPT_BASE + actor) != slot->script_slot) {
+            if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) == SR_SLIME_KIND) {
+                sr_wram_wr16(w, SR_ACTOR_KIND_BASE + actor, 0xFFFFu);
+                sr_wram_wr16(w, SR_ACTOR_SCRIPT_BASE + actor, 0xFFFFu);
+            }
+            slot->active = false;
+            continue;
+        }
+
+        if (slot->frames_left > 0) {
+            slot->frames_left--;
+            sr_wram_wr16(w, SR_ACTOR_SORT + actor,
+                         (uint16_t)(0x8000u | (slot->frames_left & 0x7FFFu)));
+            if (slot->frames_left > 0) continue;
+        }
+        sr_respawn_slime(w, slot);
+    }
+}
 
 /* Slimey Toxic Wastes (actor kind $69) normally reject all damage: their
- * scripts set actor flag word $1474 to $0140, which omits the "can be hurt"
- * bit $2000 checked by the shared damage routine at $808691.  The Green
- * Bottle/Toxic Dissolver instead marks the slime's per-type state record
- * ($13C4 -> record, byte +1 bit $80), which its script notices and uses to
- * run the removal path.  Let damage through for slimes and, once its health
- * byte (record +2) reaches zero, apply the same collected/dead marker so the
- * slime's own script removes it. */
+ * scripts set actor flag word $1474 to $0140, omitting the $2000 hurtable
+ * bit checked by the shared damage routine at $808691.  Only spell damage
+ * (Powerball, Summon Spirit, and their companion cast variants) may hurt
+ * them.  A spell kill temporarily hides the slime and respawns it after a
+ * delay; the Green Bottle still sets the record's bit $80 collection path,
+ * which permanently removes the slime. */
 static void sr_damage_wrapper(void) {
-    static const uint32_t kActorKindBase = 0x3F04u;
-    static const uint32_t kActorFlagsBase = 0x1474u;
-    static const uint32_t kActorRecordBase = 0x13C4u;
-    static const uint32_t kHitResultOffset = 0x00B4u;
-    static const uint16_t kSlimeKind = 0x0069u;
-    static const uint16_t kDamageableFlag = 0x2000u;
-    static const uint8_t kCollectedBit = 0x80u;
-
     uint8_t *w = bus_get_wram();
     uint16_t actor = g_cpu.X;
-    bool slime = false;
+    bool slime_target = (w && actor < 0x58u &&
+                         sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) == SR_SLIME_KIND &&
+                         sr_actor_active(w, actor) && !sr_find_respawn(actor));
+    bool spell_damage = slime_target && sr_spell_damage_context(w);
     bool patched_flags = false;
+    bool cleared_target_bit = false;
     uint16_t actor_flags = 0;
     uint16_t rec = 0;
     uint8_t health_before = 0;
     uint16_t hit_result_before = 0;
-    uint32_t hit_result_off = (uint32_t)((g_cpu.DP + kHitResultOffset) & 0xFFFFu);
+    uint32_t hit_result_off = (uint32_t)((g_cpu.DP + 0x00B4u) & 0xFFFFu);
 
-    if (w && actor < 0x58u &&
-        sr_wram_rd16(w, kActorKindBase + actor) == kSlimeKind) {
-        slime = true;
-        actor_flags = sr_wram_rd16(w, kActorFlagsBase + actor);
-        if ((actor_flags & kDamageableFlag) == 0) {
-            sr_wram_wr16(w, kActorFlagsBase + actor,
-                         (uint16_t)(actor_flags | kDamageableFlag));
-            patched_flags = true;
+    if (slime_target) {
+        actor_flags = sr_wram_rd16(w, SR_ACTOR_FLAGS_BASE + actor);
+        if (spell_damage) {
+            if ((actor_flags & SR_SLIME_HURTABLE_FLAG) == 0) {
+                sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor,
+                             (uint16_t)(actor_flags | SR_SLIME_HURTABLE_FLAG));
+                patched_flags = true;
+            }
+            rec = sr_wram_rd16(w, SR_ACTOR_RECORD_BASE + actor);
+            if (rec != 0 && (uint32_t)rec + 2u < 0x20000u) {
+                health_before = w[rec + 2u];
+            }
+            hit_result_before = sr_wram_rd16(w, hit_result_off);
+        } else if (actor_flags & 0x8000u) {
+            /* Weapon/other damage is rejected without the "no effect" UI. */
+            sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor,
+                         (uint16_t)(actor_flags & ~0x8000u));
+            cleared_target_bit = true;
         }
-        rec = sr_wram_rd16(w, kActorRecordBase + actor);
-        if (rec != 0 && (uint32_t)rec + 2u < 0x20000u) {
-            health_before = w[rec + 2u];
-        }
-        hit_result_before = sr_wram_rd16(w, hit_result_off);
     }
 
     if (vm_fn_808691) vm_fn_808691();
 
-    if (w && slime) {
-        if (patched_flags) {
-            sr_wram_wr16(w, kActorFlagsBase + actor, actor_flags);
-        }
+    if (w && cleared_target_bit) {
+        sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor, actor_flags);
+    }
+    if (w && spell_damage) {
+        uint16_t hit_result_after = sr_wram_rd16(w, hit_result_off);
+        bool killed = (hit_result_after == 0xFFFFu &&
+                       hit_result_before != 0xFFFFu);
         if (rec != 0 && (uint32_t)rec + 2u < 0x20000u) {
-            uint8_t health_after = w[rec + 2u];
-            uint16_t hit_result_after = sr_wram_rd16(w, hit_result_off);
-            bool killed = (health_after == 0u) &&
-                          (health_before != 0u ||
-                           (hit_result_after == 0xFFFFu &&
-                            hit_result_before != 0xFFFFu));
-            if (killed) {
-                w[rec + 1u] |= kCollectedBit;
+            killed = killed && (w[rec + 2u] == 0u);
+        }
+        if (patched_flags) {
+            sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor, actor_flags);
+        }
+        if (killed) sr_hide_slime(w, actor, health_before);
+    } else if (w && patched_flags) {
+        sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor, actor_flags);
+    }
+}
+
+static void sr_spell_target_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
+    uint16_t actor = 0;
+    uint16_t old_flags = 0;
+    bool patched = false;
+
+    if (w) {
+        actor = sr_wram_rd16(w, (uint32_t)((dp + 2u) & 0xFFFFu));
+        if (actor < 0x58u &&
+            sr_wram_rd16(w, SR_ACTOR_KIND_BASE + actor) == SR_SLIME_KIND &&
+            sr_actor_active(w, actor)) {
+            old_flags = sr_wram_rd16(w, SR_ACTOR_FLAGS_BASE + actor);
+            if ((old_flags & SR_SLIME_SPELL_TARGET_FLAG) == 0) {
+                sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor,
+                             (uint16_t)(old_flags | SR_SLIME_SPELL_TARGET_FLAG));
+                patched = true;
             }
         }
+    }
+
+    if (gen_808CCF) gen_808CCF();
+
+    if (w && patched) {
+        sr_wram_wr16(w, SR_ACTOR_FLAGS_BASE + actor, old_flags);
     }
 }
 
@@ -446,6 +777,7 @@ void sr_native_register(void) {
     if (vm_register_all) vm_register_all();
     if (vm_resume_register_all) vm_resume_register_all();
     if (vm_fn_808691) func_table_register(0x808691u, sr_damage_wrapper);
+    if (gen_808CCF) func_table_register(0x808CCFu, sr_spell_target_wrapper);
     if (sr_mouse_register) sr_mouse_register();
 }
 
@@ -596,5 +928,6 @@ void sr_wide_oam_store_x_dp(uint32_t byte_addr, uint16_t dp_addr) {
 }
 
 void sr_native_nmi(void) {
+    sr_slime_respawn_tick();
     recomp_native_set_pc(0x00C0E2u);
 }
