@@ -251,8 +251,9 @@ created `extracted_data/` with its ROM bank files.
   right click toggles between the hand/interact cursor and the weapon cursor.
   In field gameplay, mouse wheel up opens the status **Items** / use-item list
   (the same list as field Y), and mouse wheel down opens the **Magic** menu for
-  equipping spells; both lists support hover/click selection like other game
-  menus. Middle-click casts the currently equipped spell, matching the SNES X
+  equipping spells once the player has at least 1 point in the Magic attribute;
+  before that the wheel-down gesture does nothing. Both lists support
+  hover/click selection like other game menus. Middle-click casts the currently equipped spell, matching the SNES X
   magic button: the magic targeting cursor appears and follows the mouse, the
   cast runs at the target under it, and the cursor stays ready for another
   cast; left click also casts while the magic cursor is active, and right click
@@ -285,6 +286,14 @@ created `extracted_data/` with its ROM bank files.
   uses normal keyboard/gamepad controls and the OS pointer remains visible.
   With mouse aiming enabled the original target-lock cursor drag is suppressed:
   enemies are still targeted for firing/UI, but the cursor stays under the mouse.
+  **Options → ASSAULT AUTO** (default ON, persisted as `assault_auto=1/0` in
+  `smk_config.ini`) gives the purchasable Assault Rifle (`HK 277 A. Rifle`) and
+  Assault Cannon (`AS-7 A. Cannon`) the same automatic firing behavior as the
+  Uzi, so holding the fire button — including the held left mouse button while
+  the weapon cursor is active — keeps shooting at each weapon's normal fire
+  cadence; their damage and range stay unchanged. Turning it OFF restores the
+  original heavy single-shot behavior. The purchasable Uzi itself always keeps
+  its original automatic kind and the same mouse-held continuous fire.
 
 - **Fast menu screens** (windowed/live play): the character/status screen and
   the Select-button menu normally wait one VBlank per VRAM transfer and per

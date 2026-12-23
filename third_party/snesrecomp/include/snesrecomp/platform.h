@@ -116,6 +116,10 @@ void platform_reset_speed(void);
 /* In-game mouse aiming/controls toggle (Options -> Mouse Aim). */
 bool platform_mouse_input_enabled(void);
 
+/* Assault Rifle / Assault Cannon automatic-fire toggle
+ * (Options -> Assault Auto). */
+bool platform_assault_auto_fire_enabled(void);
+
 /* Request a PNG screenshot of the next presented frame (same path as F12).
  * Written to screenshot_NNNN.png in the working directory. */
 void platform_request_screenshot(void);

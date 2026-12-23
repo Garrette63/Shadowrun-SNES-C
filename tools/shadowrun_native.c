@@ -394,6 +394,22 @@ extern void gen_80AA3C(void) __attribute__((weak));
 #define SR_ACTOR_VZ          0x0DECu
 #define SR_ACTOR_SORT        0x0FA4u
 
+/* Runner equipment rows: 8 bytes per runner at $7E:3C2E, with the weapon
+ * number/kind/damage/range at offsets 3/5/6/7.  The Assault Rifle
+ * (HK 277 A. Rifle, $0BF3) and Assault Cannon (AS-7 A. Cannon, $1B5F) are
+ * originally heavy-type (kind 0) in their item scripts; promote them to the
+ * Uzi's automatic weapon kind so holding fire keeps shooting. */
+#define SR_RUNNER_ARMOUR_BASE       0x3C2Eu
+#define SR_RUNNER_WEAPON_OFF        3u
+#define SR_RUNNER_WEAPON_KIND_OFF   5u
+#define SR_RUNNER_COUNT             13u
+#define SR_RUNNER_ROW_BYTES         8u
+#define SR_ASSAULT_RIFLE_ID         0x0BF3u
+#define SR_ASSAULT_CANNON_ID        0x1B5Fu
+#define SR_UZI_ID                   0x01A4u
+#define SR_WEAPON_KIND_HEAVY        0u
+#define SR_WEAPON_KIND_AUTO         1u
+
 typedef struct {
     bool active;
     uint16_t actor;
@@ -709,6 +725,33 @@ static void sr_slime_respawn_tick(void) {
     }
 }
 
+/* Keep the purchasable assault weapons and Uzi on the correct automatic-fire
+ * kind regardless of how/when their runner row was populated (shop purchase,
+ * scripted equip, or an existing save).  The Uzi is always the automatic kind
+ * (its own item script and original behavior); the Assault Rifle and Assault
+ * Cannon follow Options -> Assault Auto, restoring their original heavy kind
+ * when it is OFF.  Only the kind byte is touched; damage and range remain as
+ * authored. */
+static void sr_assault_auto_tick(uint8_t *w) {
+    uint8_t assault_kind = platform_assault_auto_fire_enabled()
+                               ? SR_WEAPON_KIND_AUTO
+                               : SR_WEAPON_KIND_HEAVY;
+    for (uint32_t i = 0; i < SR_RUNNER_COUNT; i++) {
+        uint32_t base = SR_RUNNER_ARMOUR_BASE + i * SR_RUNNER_ROW_BYTES;
+        uint16_t weapon = sr_wram_rd16(w, base + SR_RUNNER_WEAPON_OFF);
+        uint8_t kind;
+        if (weapon == SR_UZI_ID)
+            kind = SR_WEAPON_KIND_AUTO;
+        else if (weapon == SR_ASSAULT_RIFLE_ID ||
+                 weapon == SR_ASSAULT_CANNON_ID)
+            kind = assault_kind;
+        else
+            continue;
+        if (w[base + SR_RUNNER_WEAPON_KIND_OFF] != kind)
+            w[base + SR_RUNNER_WEAPON_KIND_OFF] = kind;
+    }
+}
+
 /* Slimey Toxic Wastes (actor kind $69) normally reject all damage: their
  * scripts set actor flag word $1474 to $0140, omitting the $2000 hurtable
  * bit checked by the shared damage routine at $808691.  Only spell damage
@@ -998,6 +1041,7 @@ void sr_native_nmi(void) {
             w[0x0070u] = 0x80u;
         }
     }
+    if (w) sr_assault_auto_tick(w);
     sr_slime_respawn_tick();
     recomp_native_set_pc(0x00C0E2u);
 }

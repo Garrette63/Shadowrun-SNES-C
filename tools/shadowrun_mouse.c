@@ -15,6 +15,7 @@
  *   $0200/$0202  cursor reference origin for the active mode
  *   $0204        cursor tile DMA request ($FFFF/$FFFE/$FFFD)
  *   $1D79/$1D7B  weapon/magic targeting flags
+ *   $3BFC        Jake's Magic attribute byte (>= 1 unlocks magic)
  *   $0CDE       player actor index; X/Y velocity words live at
  *                $0D3C+index and $0D94+index
  */
@@ -198,7 +199,13 @@ static bool field_layer_active(uint16_t cur_mode, const uint8_t *w) {
      * those deliberate target/destination choices. */
     if (s_script_targeting) return true;
     if (cursor_target_mode_active(w)) return true;
-    if (!s_have_gameplay_frame) return false;
+    if (!s_have_gameplay_frame) {
+        /* A save state can be loaded directly into weapon or magic aiming
+         * mode before the first field input frame is recorded.  Keep that
+         * aiming cursor alive so loading the save does not turn a held mouse
+         * fire button into a hand-context action. */
+        return cur_mode == 0xFFFE || cur_mode == 0xFFFD;
+    }
     if ((s_frame - s_last_gameplay_frame) <= 4) return true;
     if (cur_mode != 0xFFFE && cur_mode != 0xFFFD) return false;
     if (s_start_menu_seen) return false;
@@ -216,7 +223,6 @@ static bool mouse_gameplay_active(void) {
     uint8_t *w = bus_get_wram();
     if (s_script_targeting) return true;
     if (cursor_target_mode_active(w)) return true;
-    if (!s_have_gameplay_frame) return false;
     uint16_t mode = w ? wread16(w, 0x01F4) : 0;
     if (!cursor_mode_active(mode)) mode = 0;
     return field_layer_active(mode, w);
@@ -943,6 +949,12 @@ void sr_input_override(uint16_t *mask) {
                 *mask |= (uint16_t)(1u << SNES_BTN_IDX_X);
             }
         } else if (left_down) {
+            /* Keep the SNES A button held for as long as the left mouse button
+             * is down.  Automatic weapons (kind 1: Uzi, and the Assault Rifle /
+             * Assault Cannon with Options -> Assault Auto ON) then repeat shots
+             * through the game's own aim animation and post-shot timer waits,
+             * which preserves each weapon's default fire rate.  Single-shot
+             * weapons still fire once because they only react to a new press. */
             *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
             if (!s_weapon_mode && cur_mode == 0xFFFF) {
                 *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
@@ -968,17 +980,24 @@ void sr_input_override(uint16_t *mask) {
      * jump, so the physical Y button still opens Items normally. */
     if (gameplay && w && wheel != 0 &&
         !s_script_targeting && !cursor_target_mode_active(w)) {
-        *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
-        if (wheel < 0) {
-            s_mouse_magic_menu_req = true;
-            s_mouse_magic_menu_frame = s_frame;
+        /* Wheel-down opens the Magic submenu, but a player with no Magic
+         * attribute has no magic to equip: ignore the gesture entirely instead
+         * of opening the status screen on an unusable submenu. */
+        if (wheel < 0 && w[0x3BFCu] == 0u) {
+            wheel = 0;
         } else {
-            s_mouse_magic_menu_req = false;
-            s_mouse_magic_menu_frame = 0;
+            *mask |= (uint16_t)(1u << SNES_BTN_IDX_Y);
+            if (wheel < 0) {
+                s_mouse_magic_menu_req = true;
+                s_mouse_magic_menu_frame = s_frame;
+            } else {
+                s_mouse_magic_menu_req = false;
+                s_mouse_magic_menu_frame = 0;
+            }
+            s_weapon_mode = false;
+            s_magic_mode = false;
+            s_magic_anim_pending = false;
         }
-        s_weapon_mode = false;
-        s_magic_mode = false;
-        s_magic_anim_pending = false;
     }
     /* Middle-click casts the currently equipped spell.  If the magic cursor
      * is not up yet, enter the game's X-button magic targeting setup first and

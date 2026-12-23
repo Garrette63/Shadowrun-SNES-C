@@ -103,6 +103,7 @@ typedef enum OptionRow {
     OPT_FPS,
     OPT_MOUSE,
     OPT_WIDE,
+    OPT_ASSAULT_AUTO,
     OPT_ENHANCED_MUSIC,
     OPT_ENHANCED_SOUND,
     OPT_MUSIC_VOLUME,
@@ -138,6 +139,7 @@ typedef struct Launcher {
     int show_fps;
     int mouse_aim;
     int wide_view;
+    int assault_auto;
     int hdr;
     int integer_scale;
     int sharpen;
@@ -1028,7 +1030,7 @@ static bool render_logo_header(Launcher *L) {
 }
 
 static int options_visible_count(const Launcher *L) {
-    return 17 + (L->sharpen ? 1 : 0);
+    return 18 + (L->sharpen ? 1 : 0);
 }
 
 static OptionRow option_row_at(const Launcher *L, int idx) {
@@ -1153,15 +1155,16 @@ static void render_launcher(Launcher *L) {
         static const char *labels[] = {
             "DISPLAY MODE", "WINDOW SCALE", "ASPECT RATIO", "INTEGER SCALE",
             "FILTER", "GAME SPEED", "SHOW FPS", "MOUSE AIM", "WIDE VIEW",
-            "ENHANCED MUSIC", "ENHANCED SOUND", "MUSIC VOL", "SOUND VOL",
-            "SHADER", "HDR", "SHARPEN", "STRENGTH", "BACK"
+            "ASSAULT AUTO", "ENHANCED MUSIC", "ENHANCED SOUND", "MUSIC VOL",
+            "SOUND VOL", "SHADER", "HDR", "SHARPEN", "STRENGTH", "BACK"
         };
         static const char *mode_names[] = { "BORDERLESS", "FULLSCREEN", "WINDOWED" };
         static const char *aspect_names[] = { "8:7 NATIVE", "4:3 TV", "STRETCH" };
         static const char *speed_names[] = { "1X", "2X", "3X" };
         char scale_val[16], filter_val[16], fps_val[8], mouse_val[8];
-        char wide_val[8], hdr_val[8], integer_val[8], sharpen_val[8];
-        char enhanced_val[8], enhanced_sound_val[8], shader_val[32];
+        char wide_val[8], assault_val[8], hdr_val[8], integer_val[8];
+        char sharpen_val[8], enhanced_val[8], enhanced_sound_val[8];
+        char shader_val[32];
         int dm = L->display_mode;
         if (dm < 0 || dm > 2) dm = SNES_DISPLAY_BORDERLESS;
         int am = L->aspect_mode;
@@ -1173,6 +1176,7 @@ static void render_launcher(Launcher *L) {
         snprintf(fps_val, sizeof(fps_val), "%s", L->show_fps ? "ON" : "OFF");
         snprintf(mouse_val, sizeof(mouse_val), "%s", L->mouse_aim ? "ON" : "OFF");
         snprintf(wide_val, sizeof(wide_val), "%s", L->wide_view ? "ON" : "OFF");
+        snprintf(assault_val, sizeof(assault_val), "%s", L->assault_auto ? "ON" : "OFF");
         snprintf(hdr_val, sizeof(hdr_val), "%s", L->hdr ? "ON" : "OFF");
         snprintf(integer_val, sizeof(integer_val), "%s", L->integer_scale ? "ON" : "OFF");
         snprintf(sharpen_val, sizeof(sharpen_val), "%s", L->sharpen ? "ON" : "OFF");
@@ -1243,6 +1247,7 @@ static void render_launcher(Launcher *L) {
                                 row == OPT_FPS ? fps_val :
                                 row == OPT_MOUSE ? mouse_val :
                                 row == OPT_WIDE ? wide_val :
+                                row == OPT_ASSAULT_AUTO ? assault_val :
                                 row == OPT_ENHANCED_MUSIC ? enhanced_val :
                                 row == OPT_ENHANCED_SOUND ? enhanced_sound_val :
                                 row == OPT_SHADER ? shader_val :
@@ -1298,13 +1303,13 @@ static void render_launcher(Launcher *L) {
         }
         if (!L->shader_menu_open) {
             draw_text(c, "UP / DOWN: SELECT   LEFT / RIGHT: CHANGE",
-                      VIRTUAL_W / 2, 428, 1, 1,
+                      VIRTUAL_W / 2, 436, 1, 1,
                       (SDL_Color){150, 173, 198, 255});
             draw_text(c, "ENTER: ACTIVATE / OPEN SHADER LIST   ESC: BACK",
-                      VIRTUAL_W / 2, 448, 1, 1,
+                      VIRTUAL_W / 2, 453, 1, 1,
                       (SDL_Color){88, 132, 163, 255});
             draw_text(c, "F1/F2/F3: 1X/2X/3X   SLIDERS: DRAG OR LEFT / RIGHT",
-                      VIRTUAL_W / 2, 464, 1, 1,
+                      VIRTUAL_W / 2, 470, 1, 1,
                       (SDL_Color){88, 132, 163, 255});
         }
     } else if (L->page == LP_SAVE || L->page == LP_LOAD) {
@@ -1387,6 +1392,9 @@ static void change_option(Launcher *L, int dir) {
             break;
         case OPT_WIDE:
             L->wide_view = L->wide_view ? 0 : 1;
+            break;
+        case OPT_ASSAULT_AUTO:
+            L->assault_auto = L->assault_auto ? 0 : 1;
             break;
         case OPT_ENHANCED_MUSIC:
             L->enhanced_music = L->enhanced_music ? 0 : 1;
@@ -2273,6 +2281,7 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
                                     int *scale, int *filter, int *display_mode,
                                     int *aspect_mode, int *speed, int *show_fps,
                                     int *mouse_aim, int *wide_view,
+                                    int *assault_auto,
                                     int *hdr, int *integer_scale,
                                     int *sharpen, int *sharpen_level,
                                     int *enhanced_music, int *enhanced_sound,
@@ -2300,6 +2309,7 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
     L.show_fps = show_fps ? (*show_fps != 0) : 0;
     L.mouse_aim = mouse_aim ? (*mouse_aim != 0) : 1;
     L.wide_view = wide_view ? (*wide_view != 0) : 1;
+    L.assault_auto = assault_auto ? (*assault_auto != 0) : 1;
     L.hdr = hdr ? (*hdr != 0) : 0;
     L.integer_scale = integer_scale ? (*integer_scale != 0) : 1;
     L.sharpen = sharpen ? (*sharpen != 0) : 0;
@@ -2416,6 +2426,7 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
     if (show_fps) *show_fps = L.show_fps;
     if (mouse_aim) *mouse_aim = L.mouse_aim;
     if (wide_view) *wide_view = L.wide_view;
+    if (assault_auto) *assault_auto = L.assault_auto;
     if (hdr) *hdr = L.hdr;
     if (integer_scale) *integer_scale = L.integer_scale ? 1 : 0;
     if (sharpen) *sharpen = L.sharpen ? 1 : 0;

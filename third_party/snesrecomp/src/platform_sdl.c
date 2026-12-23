@@ -67,6 +67,7 @@ static int           s_mouse_middle_clicks = 0; /* middle-button presses, +1 eac
 static int           s_show_fps = 0;     /* Options -> Show FPS overlay toggle */
 static int           s_mouse_aim = 1;    /* Options -> Mouse Aim/controls toggle */
 static int           s_wide_view = 1;    /* Options -> Wide View toggle */
+static int           s_assault_auto = 1; /* Options -> Assault Auto (AR/AC auto fire) */
 static int           s_hdr = 0;          /* Options -> HDR (saturation + deep blacks) */
 static int           s_sharpen = 0;      /* Options -> Sharpen toggle */
 static int           s_sharpen_level = 30; /* Options -> Sharpen slider (0..100%) */
@@ -591,6 +592,7 @@ static void config_load_graphics(void) {
         else if (!strcmp(key, "show_fps")) s_show_fps = n ? 1 : 0;
         else if (!strcmp(key, "mouse_aim")) s_mouse_aim = n ? 1 : 0;
         else if (!strcmp(key, "wide_view")) s_wide_view = n ? 1 : 0;
+        else if (!strcmp(key, "assault_auto")) s_assault_auto = n ? 1 : 0;
         else if (!strcmp(key, "hdr")) s_hdr = n ? 1 : 0;
         else if (!strcmp(key, "sharpen")) s_sharpen = n ? 1 : 0;
         else if (!strcmp(key, "sharpen_level")) s_sharpen_level = n;
@@ -607,6 +609,7 @@ static void config_load_graphics(void) {
     if (s_show_fps) s_show_fps = 1;
     s_mouse_aim = s_mouse_aim ? 1 : 0;
     s_wide_view = s_wide_view ? 1 : 0;
+    s_assault_auto = s_assault_auto ? 1 : 0;
     s_hdr = s_hdr ? 1 : 0;
     s_sharpen = s_sharpen ? 1 : 0;
     if (s_sharpen_level < 0) s_sharpen_level = 0;
@@ -637,6 +640,7 @@ static void config_save_graphics(void) {
     bool seen_scale = false, seen_filter = false;
     bool seen_display = false, seen_aspect = false, seen_fps = false;
     bool seen_mouse = false, seen_wide = false, seen_shader = false;
+    bool seen_assault = false;
     bool seen_hdr = false;
     bool seen_sharpen = false, seen_sharpen_level = false;
     bool seen_enhanced = false;
@@ -675,6 +679,9 @@ static void config_save_graphics(void) {
                 } else if (!strcmp(key, "wide_view") && !seen_wide) {
                     fprintf(out, "wide_view=%d\n", s_wide_view);
                     seen_wide = ours = true;
+                } else if (!strcmp(key, "assault_auto") && !seen_assault) {
+                    fprintf(out, "assault_auto=%d\n", s_assault_auto);
+                    seen_assault = ours = true;
                 } else if (!strcmp(key, "shader") && !seen_shader) {
                     fprintf(out, "shader=%s\n",
                             s_shader_name[0] ? s_shader_name : "none");
@@ -707,6 +714,7 @@ static void config_save_graphics(void) {
                            !strcmp(key, "show_fps") ||
                            !strcmp(key, "mouse_aim") ||
                            !strcmp(key, "wide_view") ||
+                           !strcmp(key, "assault_auto") ||
                            !strcmp(key, "shader") ||
                            !strcmp(key, "hdr") ||
                            !strcmp(key, "sharpen") ||
@@ -737,6 +745,7 @@ static void config_save_graphics(void) {
     if (!seen_fps)     fprintf(out, "show_fps=%d\n", s_show_fps);
     if (!seen_mouse)   fprintf(out, "mouse_aim=%d\n", s_mouse_aim);
     if (!seen_wide)    fprintf(out, "wide_view=%d\n", s_wide_view);
+    if (!seen_assault) fprintf(out, "assault_auto=%d\n", s_assault_auto);
     if (!seen_shader)  fprintf(out, "shader=%s\n",
                                s_shader_name[0] ? s_shader_name : "none");
     if (!seen_hdr)     fprintf(out, "hdr=%d\n", s_hdr);
@@ -1244,6 +1253,10 @@ void platform_reset_speed(void) {
 
 bool platform_mouse_input_enabled(void) {
     return s_mouse_aim != 0;
+}
+
+bool platform_assault_auto_fire_enabled(void) {
+    return s_assault_auto != 0;
 }
 
 
@@ -1801,6 +1814,7 @@ bool platform_init(const char *window_title, int scale) {
     s_show_fps = 0;
     s_mouse_aim = 1;
     s_wide_view = 1;
+    s_assault_auto = 1;
     s_integer_scale = 1;
     s_hdr = 0;
     s_sharpen = 0;
@@ -1970,9 +1984,10 @@ bool platform_init(const char *window_title, int scale) {
     if (s_shader_name[0]) apply_shader_choice(s_shader_name);
     menu_overlay_set_graphics_settings(s_cur_scale, s_cur_filter,
                                        s_display_mode, s_aspect_mode);
-    SR_LOG_INFO("platform: settings scale=%d filter=%d display=%d aspect=%d integer=%d speed=%d show_fps=%d mouse_aim=%d wide_view=%d shader=%s hdr=%d sharpen=%d/%d enhanced_music=%d enhanced_sound=%d music_volume=%d sound_volume=%d",
+    SR_LOG_INFO("platform: settings scale=%d filter=%d display=%d aspect=%d integer=%d speed=%d show_fps=%d mouse_aim=%d wide_view=%d assault_auto=%d shader=%s hdr=%d sharpen=%d/%d enhanced_music=%d enhanced_sound=%d music_volume=%d sound_volume=%d",
                 s_cur_scale, s_cur_filter, s_display_mode, s_aspect_mode,
                 s_integer_scale, s_speed, s_show_fps, s_mouse_aim, s_wide_view,
+                s_assault_auto,
                 s_shader_name[0] ? s_shader_name : "none", s_hdr,
                 s_sharpen, s_sharpen_level, s_enhanced_music, s_enhanced_sound,
                 s_music_volume, s_sound_volume);
@@ -2184,6 +2199,7 @@ static bool show_launcher_internal(bool resume_mode) {
     int show_fps = s_show_fps;
     int mouse_aim = s_mouse_aim;
     int wide_view = s_wide_view;
+    int assault_auto = s_assault_auto;
     int hdr = s_hdr;
     int integer_scale = s_integer_scale;
     int sharpen = s_sharpen;
@@ -2208,7 +2224,8 @@ static bool show_launcher_internal(bool resume_mode) {
     };
     LauncherChoice choice = launcher_screen_show(
         s_window, s_renderer, &scale, &filter, &display_mode, &aspect_mode,
-        &speed, &show_fps, &mouse_aim, &wide_view, &hdr, &integer_scale,
+        &speed, &show_fps, &mouse_aim, &wide_view, &assault_auto,
+        &hdr, &integer_scale,
         &sharpen, &sharpen_level, &enhanced_music, &enhanced_sound,
         &music_volume, &sound_volume,
         shader, (int)sizeof(shader), resume_mode,
@@ -2226,6 +2243,7 @@ static bool show_launcher_internal(bool resume_mode) {
     s_mouse_middle_clicks = 0;
     s_show_fps = show_fps ? 1 : 0;
     s_mouse_aim = mouse_aim ? 1 : 0;
+    s_assault_auto = assault_auto ? 1 : 0;
 
     reset_fps_window();
     if (s_launcher_loaded_slot) {
