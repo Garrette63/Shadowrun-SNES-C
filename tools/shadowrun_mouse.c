@@ -433,6 +433,20 @@ static void update_cursor_from_mouse(uint8_t *w) {
     wwrite16(w, 0x01F2, (uint16_t)(y << 8));
 }
 
+/* Wide View target scan helpers used by the patched generated scanner
+ * ($80BC8E).  The original scanner reads the cursor from the game's 8-bit
+ * native cursor X, so actors in the 48px side margins could never be targeted.
+ * In live mouse play with Wide View, feed it the signed native coordinate
+ * (-48..303) and use signed hitbox range checks instead. */
+bool sr_wide_target_scan_active(void) {
+    return snesrecomp_wide_view_enabled() && !platform_is_headless() &&
+           platform_mouse_input_enabled();
+}
+
+int sr_wide_target_cursor_x(void) {
+    return s_wide_cursor_x - 48;
+}
+
 /* Encode a logical cursor X into the PPU's 9-bit wide-sprite mapping. */
 static uint16_t encode_cursor_oam_x(int logical_x) {
     if (logical_x < 0) logical_x = 0;

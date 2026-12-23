@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Patch generated native actor sprite emitters for optional Wide View.
+"""Patch generated native actor sprite emitters and target scan for Wide View.
 
 The original game emits OAM sprite coordinates for the native 256x224 window
 and culls at 248/216 bounds.  Wide View adds up to 48 px on each side and uses
 the full 9-bit OAM X coordinate as the logical viewport X.  These small,
 single-purpose rewrites make the emitter bounds and X writes runtime-aware
-through helpers in tools/shadowrun_native.c; native-width behavior is unchanged.
+through helpers in tools/shadowrun_native.c, and extend the $80BC8E cursor
+target scan to signed coordinates so the side margins are targetable and
+clickable.  Native-width behavior is unchanged.
 """
 import sys
 from pathlib import Path
@@ -19,6 +21,8 @@ extern uint16_t sr_wide_x_neg_limit(void);
 extern bool sr_wide_x_neg_ok(uint16_t x);
 extern void sr_wide_oam_store_x(uint32_t byte_addr, uint16_t native_x);
 extern void sr_wide_oam_store_x_dp(uint32_t byte_addr, uint16_t dp_addr);
+extern bool sr_wide_target_scan_active(void);
+extern int sr_wide_target_cursor_x(void);
 """
 
 def sub_line(lines, marker, old, new, required=True):
@@ -67,8 +71,58 @@ def main():
     else:
         raise SystemExit("patch_wide_emitters: gen_81EE7C_body not found")
 
-    # Target scan stays in its native coordinate space for reliable target
-    # selection/interaction; only the cursor sprite uses wide OAM X.
+    # Target scan ($80BC8E): feed it the full signed wide cursor X and make
+    # the actor hitbox comparisons signed so targets in both 48px side margins
+    # can be acquired.  Native/non-wide runs keep the original scanner exactly.
+    sub_line(lines, "/* BC9D STA */",
+             "g_wr16_chk(_e, (uint16_t)g_cpu.C);",
+             "g_wr16_chk(_e, sr_wide_target_scan_active() "
+             "? (uint16_t)sr_wide_target_cursor_x() : (uint16_t)g_cpu.C);")
+    # The original horizontal projection's negative branch does two RORs and
+    # then falls through the positive two-LSR path, turning negative screen X
+    # into a large positive value.  Wide View needs a true signed >>2.
+    sub_line(lines, "/* BD36 BPL */",
+             "if (!g_cpu.flag_N) goto L_BD3C;",
+             "if (sr_wide_target_scan_active()) { "
+             "g_cpu.C = (uint16_t)((int32_t)(int16_t)g_cpu.C >> 2); "
+             "goto L_BD_WIDE_STORE; } else if (!g_cpu.flag_N) goto L_BD3C;")
+    sub_line(lines, "/* BD3E STA */",
+             "    SR_NATIVE_TICK(0x80BD3Eu,",
+             "L_BD_WIDE_STORE:;\n    SR_NATIVE_TICK(0x80BD3Eu,")
+    sub_line(lines, "/* BD4A BMI */",
+             "if (g_cpu.flag_N) goto L_BD62;",
+             "if (g_cpu.flag_N && !sr_wide_target_scan_active()) goto L_BD62;")
+    sub_line(lines, "/* BD4C CMP */",
+             "{ uint32_t _e = g_dp(0x0E); recomp_cpu_check_int(); "
+             "g_cmp16(g_cpu.C, g_rd16_chk(_e)); }",
+             "{ uint32_t _e = g_dp(0x0E); recomp_cpu_check_int(); "
+             "uint16_t _rhs = g_rd16_chk(_e); "
+             "if (sr_wide_target_scan_active()) { "
+             "int32_t _sa = (int16_t)g_cpu.C, _sb = (int16_t)_rhs; "
+             "g_cpu.flag_C = (_sa >= _sb); g_cpu.flag_Z = (_sa == _sb); "
+             "g_cpu.flag_N = (_sa < _sb); } else { g_cmp16(g_cpu.C, _rhs); } }")
+    sub_line(lines, "/* BD5C BMI */",
+             "if (g_cpu.flag_N) goto L_BD72;",
+             "if (g_cpu.flag_N && !sr_wide_target_scan_active()) goto L_BD72;")
+    sub_line(lines, "/* BD5E CMP */",
+             "{ uint32_t _e = g_dp(0x0E); recomp_cpu_check_int(); "
+             "g_cmp16(g_cpu.C, g_rd16_chk(_e)); }",
+             "{ uint32_t _e = g_dp(0x0E); recomp_cpu_check_int(); "
+             "uint16_t _rhs = g_rd16_chk(_e); "
+             "if (sr_wide_target_scan_active()) { "
+             "int32_t _sa = (int16_t)g_cpu.C, _sb = (int16_t)_rhs; "
+             "g_cpu.flag_C = (_sa >= _sb); g_cpu.flag_Z = (_sa == _sb); "
+             "g_cpu.flag_N = (_sa < _sb); } else { g_cmp16(g_cpu.C, _rhs); } }")
+    # $80BE08 keeps the current target when the cursor sits at its acquired
+    # offset.  Its original <255 check rejects negative/wide coordinates and
+    # would immediately release a margin target on the next scan.
+    sub_line(lines, "/* BE0E CMP */",
+             "{ g_cmp16(g_cpu.C, 0x00FF); }",
+             "{ if (sr_wide_target_scan_active()) { "
+             "int32_t _sx = (int16_t)g_cpu.C; "
+             "g_cpu.flag_C = (_sx < -64 || _sx > 319); "
+             "g_cpu.flag_Z = (_sx == 0); g_cpu.flag_N = (_sx < 0); } "
+             "else { g_cmp16(g_cpu.C, 0x00FF); } }")
 
     # B101 single-sprite emitter: allow [-64, -1], widen upper X bound to 304.
     sub_line(lines, "/* B122 BMI */",

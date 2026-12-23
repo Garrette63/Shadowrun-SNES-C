@@ -174,7 +174,10 @@ created `extracted_data/` with its ROM bank files.
   original bordered SNES viewport frame and its panel fill are rendered black
   instead of flashing the native border. Scripted dialogue/choice screens and
   the Enter/Start status menu keep their native border frames and panel fill
-  in the centered viewport. Wide View is
+  in the centered viewport. While Wide View is active, mouse targeting works
+  across the entire 352×224 viewport, including the extra 48-pixel margins on
+  both sides: enemies there acquire the target reticle and can be fired on, and
+  companions/runners there can be clicked for their context menus. Wide View is
   on by default; when disabled, output and verification hashes remain the
   original 512×478 native mode.
 
