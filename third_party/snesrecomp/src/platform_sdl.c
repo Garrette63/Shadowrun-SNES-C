@@ -2287,6 +2287,25 @@ bool platform_show_launcher(void) {
     return show_launcher_internal(false);
 }
 
+bool platform_open_url(const char *url) {
+    if (!url || !*url || s_headless) return false;
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    if (SDL_OpenURL(url) == 0) return true;
+#endif
+#ifdef _WIN32
+    HINSTANCE h = ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+    return (intptr_t)h > 32;
+#else
+    char cmd[512];
+#if defined(__APPLE__)
+    snprintf(cmd, sizeof(cmd), "open '%s' >/dev/null 2>&1 &", url);
+#else
+    snprintf(cmd, sizeof(cmd), "xdg-open '%s' >/dev/null 2>&1 &", url);
+#endif
+    return system(cmd) == 0;
+#endif
+}
+
 void platform_present_frame(const uint8_t *framebuffer) {
     if (s_headless && framebuffer) { headless_capture(framebuffer); return; }
     if (!s_texture || !framebuffer) return;

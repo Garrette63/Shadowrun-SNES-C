@@ -70,6 +70,7 @@ add_library(snesrecomp STATIC
     src/platform_sdl.c
     src/shader_gl.c
     src/launcher_screen.c
+    src/version_update.c
     src/input.c
     src/mp_session.c
     src/savestate.c
@@ -94,8 +95,34 @@ target_link_libraries(snesrecomp
     PUBLIC  SDL2::SDL2
 )
 if(WIN32)
-    target_link_libraries(snesrecomp PUBLIC ws2_32 comdlg32)   # netplay sockets / native file dialog
+    target_link_libraries(snesrecomp PUBLIC ws2_32 comdlg32 shell32)   # netplay sockets / file dialog / update link
 endif()
+
+# --- Shadowrun launcher version -------------------------------------------
+# Shown in the launcher and compared with the latest GitHub release. Derived
+# from the repository tag (e.g. v1.0.23) so it matches the published release;
+# an explicit -DSHADOWRUN_VERSION=... (or the SHADOWRUN_VERSION environment
+# variable) overrides it for release builds made before the tag exists.
+set(SHADOWRUN_VERSION "" CACHE STRING "Shadowrun release version shown in the launcher (default: git tag)")
+if(SHADOWRUN_VERSION)
+    # explicit override
+elseif(DEFINED ENV{SHADOWRUN_VERSION} AND NOT "$ENV{SHADOWRUN_VERSION}" STREQUAL "")
+    set(SHADOWRUN_VERSION "$ENV{SHADOWRUN_VERSION}")
+else()
+    execute_process(
+        COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}/../.." describe --tags --abbrev=0
+        OUTPUT_VARIABLE SR_REPO_TAG
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE SR_REPO_TAG_RESULT)
+    if(SR_REPO_TAG_RESULT EQUAL 0 AND SR_REPO_TAG MATCHES "^v?[0-9]+\\.[0-9]+")
+        set(SHADOWRUN_VERSION "${SR_REPO_TAG}")
+    else()
+        set(SHADOWRUN_VERSION "v1.0.23")
+    endif()
+endif()
+message(STATUS "Shadowrun launcher version: ${SHADOWRUN_VERSION}")
+target_compile_definitions(snesrecomp PRIVATE SHADOWRUN_VERSION="${SHADOWRUN_VERSION}")
 if(SNESRECOMP_MENU)
     target_include_directories(snesrecomp PRIVATE ${IMGUI_DIR})
     target_link_libraries(snesrecomp PRIVATE imgui)

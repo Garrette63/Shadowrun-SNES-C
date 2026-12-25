@@ -12,10 +12,11 @@ BASELINES="$ROOT/tests/baselines"
 if [ ! -f "$ROM" ]; then echo "ROM not found: $ROM" >&2; exit 1; fi
 mkdir -p build work/gen
 
-if [ ! -f "$SR/build/libsnesrecomp.a" ]; then
-  cmake -S "$SR" -B "$SR/build" -DSNESRECOMP_MENU=OFF -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_EXE_LINKER_FLAGS=-lm >/dev/null
-fi
+# Configure every build so the launcher's build version follows the current
+# GitHub release tag (SHADOWRUN_VERSION=vX.Y.Z overrides it for release builds
+# made before the tag exists).
+cmake -S "$SR" -B "$SR/build" -DSNESRECOMP_MENU=OFF -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXE_LINKER_FLAGS=-lm >/dev/null
 cmake --build "$SR/build" -j"$(nproc)" >/dev/null
 
 # Portable save contexts do not depend on host stack/code addresses; the

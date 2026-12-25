@@ -50,6 +50,11 @@ bool platform_init(const char *window_title, int scale);
  * Blocks until the user chooses Start Game (returns true) or Quit (false). */
 bool platform_show_launcher(void);
 
+/* Open an http(s) URL in the system web browser (the launcher's update link).
+ * Returns true when the browser launch was handed off. No-op in headless
+ * mode. */
+bool platform_open_url(const char *url);
+
 /* Startup launcher music and asset lookup -------------------------------- */
 /* Resolve a project-relative asset under enhanced/ from the working directory
  * or beside the executable. Returns out on success, NULL if not found. */

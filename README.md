@@ -86,6 +86,17 @@ created `extracted_data/` with its ROM bank files.
   even when the launcher music is off.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
+  The launcher shows the build version in its lower-right corner (for example
+  `NATIVE BUILD V1.0.23`), matching the GitHub release tag the binary was built
+  from (the About page shows the same build version). The build configuration
+  derives this from the repository tag, and a release build made before its tag
+  exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
+  At launcher startup a one-time background check reads the latest release from
+  the project's GitHub page; when a newer release exists, an orange
+  **UPDATE AVAILABLE** link (with the new version) appears directly above the
+  build version, and clicking it opens that release page in the default
+  browser. Offline or failed checks show only the build version, and
+  `SMK_NO_UPDATE_CHECK=1` disables the check.
 
   **Enhanced Soundtrack** replaces matched in-game SPC music with the MP3s in
   `enhanced/Soundtrack/`, selected from **Options → Enhanced Music** (default

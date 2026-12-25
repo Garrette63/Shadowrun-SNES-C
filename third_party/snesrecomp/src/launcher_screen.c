@@ -12,6 +12,7 @@
 #include "snesrecomp/rom_data.h"
 #include "snesrecomp/menu_overlay.h"
 #include "snesrecomp/input.h"
+#include "snesrecomp/version_update.h"
 #include "launcher_font.h"
 #include "stb_image.h"
 
@@ -90,7 +91,8 @@ typedef enum HitKind {
     HIT_SHADER_ITEM,
     HIT_SHARPEN_SLIDER,
     HIT_MUSIC_SLIDER,
-    HIT_SOUND_SLIDER
+    HIT_SOUND_SLIDER,
+    HIT_UPDATE_LINK
 } HitKind;
 
 typedef enum OptionRow {
@@ -181,6 +183,7 @@ typedef struct Launcher {
     int confirm_choice; /* 0 = cancel, 1 = overwrite */
     bool music_started;
     bool music_on;
+    bool update_hover;
     char notice[128];
     char browse_dir[PATH_MAX];
     BrowserEntry files[EXTRACT_FILE_MAX];
@@ -1148,8 +1151,31 @@ static void render_launcher(Launcher *L) {
                   VIRTUAL_W / 2, 414, 1, 1, (SDL_Color){150, 173, 198, 255});
         draw_text(c, "KEYBOARD / MOUSE / GAMEPAD READY", VIRTUAL_W / 2, 434, 1, 1,
                   (SDL_Color){88, 132, 163, 255});
-        draw_text(c, "NATIVE BUILD 1.0", VIRTUAL_W - 16, 454, 1, 2,
+        /* Build version follows the GitHub release tag; when a newer release
+         * exists, a clickable "UPDATE AVAILABLE" link opens its release page. */
+        char build_line[64];
+        snprintf(build_line, sizeof(build_line), "NATIVE BUILD %s",
+                 version_update_local_version());
+        draw_text(c, build_line, VIRTUAL_W - 16, 454, 1, 2,
                   (SDL_Color){88, 132, 163, 255});
+        char upd_latest[48], upd_url[256];
+        if (version_update_get(upd_latest, sizeof(upd_latest),
+                               upd_url, sizeof(upd_url))) {
+            char upd[64];
+            if (upd_latest[0])
+                snprintf(upd, sizeof(upd), "UPDATE AVAILABLE %s", upd_latest);
+            else
+                snprintf(upd, sizeof(upd), "UPDATE AVAILABLE");
+            SDL_Color link = L->update_hover
+                ? (SDL_Color){255, 226, 140, 255}
+                : (SDL_Color){255, 190, 90, 255};
+            draw_text(c, upd, VIRTUAL_W - 16, 440, 1, 2, link);
+            int tw = (int)strlen(upd) * 6 - 1;
+            if (L->update_hover)
+                fill_v(c, VIRTUAL_W - 16 - tw, 448, tw, 1, link);
+            add_hit(L, VIRTUAL_W - 16 - tw - 4, 437, tw + 8, 13,
+                    HIT_UPDATE_LINK, 0);
+        }
     } else if (L->page == LP_OPTIONS) {
         draw_header(c, "OPTIONS", "GAME SETTINGS");
         static const char *labels[] = {
@@ -1337,6 +1363,11 @@ static void render_launcher(Launcher *L) {
                                  : (SDL_Color){165, 187, 208, 255});
             y += i == 0 ? 30 : 24;
         }
+        char about_build[64];
+        snprintf(about_build, sizeof(about_build), "NATIVE BUILD %s",
+                 version_update_local_version());
+        draw_text(c, about_build, VIRTUAL_W / 2, y, 1, 1,
+                  (SDL_Color){88, 132, 163, 255});
         int x = 200, w = 240, h = 38, by = 398;
         draw_button(c, x, by, w, h, "BACK", NULL, true);
         add_hit(L, x, by, w, h, HIT_BACK, 0);
@@ -1952,6 +1983,14 @@ static void hit_activate(Launcher *L, const Hit *hit) {
                 L->shader_menu_open = false;
             }
             break;
+        case HIT_UPDATE_LINK:
+            if (L->page == LP_MAIN) {
+                char latest[48], url[256];
+                if (version_update_get(latest, sizeof(latest),
+                                       url, sizeof(url)))
+                    platform_open_url(url);
+            }
+            break;
         default:
             break;
     }
@@ -2142,6 +2181,8 @@ static void handle_event(Launcher *L, SDL_Event *ev) {
             }
         } else {
             int h = hit_test(L, vx, vy);
+            L->update_hover = (h >= 0 &&
+                               L->hits[h].kind == HIT_UPDATE_LINK);
             if (h >= 0) hit_select(L, &L->hits[h]);
         }
     } else if (ev->type == SDL_MOUSEBUTTONDOWN && ev->button.button == SDL_BUTTON_LEFT) {
@@ -2355,6 +2396,9 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
     if (!resume_mode)
         L.music_started = platform_launcher_music_start("enhanced/Launcher Theme");
     L.music_on = L.music_started;
+    /* Check the GitHub release list once, in the background, so the launcher
+     * can show the build version and an "Update Available" link. */
+    version_update_check_start();
     bool auto_start = getenv("SMK_LAUNCHER_AUTOSTART") != NULL;
     int frames = 0;
 
