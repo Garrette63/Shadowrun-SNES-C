@@ -8,8 +8,11 @@
  * Orc actor types (stock sprite kinds $000A/$0061).
  *
  * The replacement frame keeps the stock twelve-step death-remains timing
- * (header bytes 1C 0C) and lying-corpse screen bounds/z offset, and all
- * eight facing offsets point at one shared twelve-word animation table.
+ * (header bytes 1C 0C), uses the living Massive Orc enemy's palette key
+ * byte ($06, so the dynamically loaded OBJ palette is the enemy's
+ * green/pink/brown palette instead of the generic corpse brown/purple
+ * palette $38), and keeps lying-corpse screen bounds/z offset.  All eight
+ * facing offsets point at one shared twelve-word animation table.
  * Every animation step shows the custom Massive Orc corpse artwork: four
  * crispness stages of each 16x16 half (clean, light/medium/heavy static)
  * step through a glitch-settle cycle and finish on the clean orc corpse.
@@ -138,9 +141,14 @@ static const uint16_t s_massive_orc_corpse_steps[12][4] = {
     { 0xEC9Fu, 0xECDFu, 0xEE9Fu, 0xEEDFu },
 };
 
-/* Kind $0099 frame 1 replacement (208 bytes). */
+/* Kind $0099 frame 1 replacement (208 bytes):
+ *   header  : 1C 0C 06 00 00 00 00 00
+ *             (speed/steps; palette key $06 = Massive Orc enemy palette;
+ *              lying-corpse bounds extents/z = 0)
+ *   offsets : all eight facings use offset 08
+ *   words   : twelve steps, all pointing at $9B:9BC0 ($1BC0) */
 static const uint8_t s_massive_orc_corpse_frame[208] = {
-    0x1C, 0x0C, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08,
+    0x1C, 0x0C, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08,
     0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B,
     0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

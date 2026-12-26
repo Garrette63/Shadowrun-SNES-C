@@ -1,0 +1,394 @@
+# Custom Enemy Corpse Artwork Workflow
+
+This document records the process used to build the animated Massive Orc
+corpse and explains how to repeat it for other enemies. It covers the stock
+corpse format, palette selection, enemy sprite extraction, animation design,
+safe ROM placement, runtime hooks, and verification.
+
+The implementation lives in:
+
+- `tools/shadowrun_corpse_art.h` — generated frame record, piece list, tile
+  blocks, and per-animation-step tile words.
+- `tools/shadowrun_native.c` — actor→corpse mapping, spawn/frame redirects,
+  in-memory ROM installer, and the `$80:ABBC` per-object animation wrapper.
+
+---
+
+## 1. How stock corpse rendering works
+
+Kind `$0099` is the stock "death remains" sprite kind. Script `$0090` uses
+frame 0 (eight facing variants: face 0 is a blood pool, faces 1–7 are the
+generic lying corpse); script `$0152` uses static frame 2; actor type `$1936` /
+script `$0282` uses frame 1 for the animated blood pool.
+
+The current implementation repurposes **kind `$0099` frame 1** as the custom
+Massive Orc corpse and redirects actor type `$1936` to frame 0, restoring its
+original frame-1 extents/z values. Stock frames 0 and 2 are untouched.
+
+For a Massive Orc actor (`s_corpse_defs[]` entry with
+`corpse_frame == SR_CORPSE_MASSIVE_ORC_FRAME`):
+
+1. Spawn/frame wrappers (`$80:A7C2` and `$80:D12C`) record the variant and
+   redirect frame requests 0/2 to custom frame 1.
+2. Frame 1's shared 12-word table points every step at piece-list slot
+   `$9B:9BC0`.
+3. The `$80:ABBC` wrapper runs for each active object and, before the engine
+   processes that object's animation tick, rewrites the selected piece-list
+   slot's four tile words from `$120C` (the animation word offset).
+4. The engine queues/uploads the selected 64-byte tile blocks and builds OAM
+   entries from the same linked-list nodes.
+
+The frame's OAM attributes, palette, and cell ordering all come from the frame
+record and piece-list trailer, not from the tile art itself.
+
+---
+
+## 2. Recipe for another enemy
+
+### 2.1 Find the actor type and living sprite kind
+
+The actor definition table is at `$8D:B031`, with 7-byte entries indexed by
+actor type:
+
+- offset 0: flags
+- offsets 1–2: record pointer
+- offsets 3–4: sprite kind (for example Massive Orc `$000A`; some variants
+  use `$0061`)
+- offsets 5–6: actor script
+
+Map the enemy's actor types to a corpse variant in `s_corpse_defs[]` in
+`tools/shadowrun_native.c`. All variants currently point at custom frame 1 or
+one of the stock generic frames.
+
+### 2.2 Read the enemy frame header (especially palette key byte 2)
+
+Kind frame lists start at `$8C:ED8A + 2 * kind` (16-bit pointers to frame
+pointer lists). Frame pointers are in bank `$8C`.
+
+Each frame record starts with an 8-byte header:
+
+| Offset | Meaning |
+|---|---|
+| 0 | animation speed |
+| 1 | animation step count / flags |
+| 2 | **palette key / sort byte** (stored into object `$1264`) |
+| 3–4 | signed X extent |
+| 5–6 | signed Y extent |
+| 7 | signed Z offset |
+
+The palette key is the important byte for color matching. The game does not
+use a fixed palette per object; each frame the palette allocator resets
+(`$81:A7FC`) and assigns distinct frame byte-2 values to free OBJ palette rows
+(`$80:AA97`). `$81:A8D5` then copies 15 colors (30 bytes) from the ROM palette
+table:
+
+```
+palette row base = $8D:F1CC + key * 32
+```
+
+(File offset for CPU address `$8D:F1CC` is `$6F1CC`; the first 15 words of
+the row are color indices 1..15 and the row is padded to 32 bytes.)
+
+Examples:
+
+| Frame | Key | Palette row address | Look |
+|---|---:|---|---|
+| Massive Orc living enemy (`$000A`) | `$06` | `$8D:F28C` | green armor, pink/tan skin, browns, gold |
+| Stock generic corpse | `$38` | `$8D:F8CC` | brown/orange body, purple accents |
+
+**To make the corpse match the living enemy, set the custom frame header's
+byte 2 to the enemy frame's byte 2.** The dynamic allocator then loads the
+enemy palette for the corpse regardless of which OBJ palette row number it is
+assigned that frame.
+
+Important: tile data stores **palette indices**, not RGB colors. The corpse
+tile indices must be in the same palette-index space as the enemy art. If the
+art is derived from enemy tile strips, keep the original enemy indices and
+just use the enemy's palette key. Do not remap to the generic corpse palette;
+that palette has no green/pink entries.
+
+For Massive Orc the fixed custom frame header is:
+
+```
+1C 0C 06 00 00 00 00 00
+```
+
+- `1C 0C`: stock 12-step death-remains timing.
+- `06`: living Massive Orc palette key.
+- `00 00 00 00 00`: zero X/Y extents and zero Z offset (lying on the floor;
+  also prevents a giant cursor target box).
+
+### 2.3 Extract enemy tile art
+
+Sprite frames reference piece lists through per-facing word tables:
+
+- facing offset bytes are at `frame + 8 .. frame + 15`;
+- words for a facing start at `frame + 8 + offset`; each step reads one
+  16-bit word.
+
+A 16-bit word `W` points to a piece list:
+
+- `bit15` set → piece list is in bank `$9C`, otherwise bank `$9B`;
+- piece-list address = `(W & $7FFF) | $8000`.
+
+Piece-list layout:
+
+```
+byte 0              : piece count (16x16 cells)
+bytes 1 .. 4*count  : per cell, two 16-bit tile words:
+                      word0 = top 16x8 strip, word1 = bottom 16x8 strip
+trailer (at end)    : see below
+```
+
+Each 64-byte tile block is **two 32-byte 4bpp tiles side by side**, i.e. a
+16x8 strip. The 32-byte 4bpp tile format is row-interleaved 16-bit words:
+
+```python
+def decode_tile(d):  # d = 32 bytes -> 8x8 palette-index grid
+    g = [[0] * 8 for _ in range(8)]
+    for y in range(8):
+        p0, p1 = d[2*y], d[2*y+1]             # plane 0 / plane 1
+        p2, p3 = d[16 + 2*y], d[16 + 2*y+1]   # plane 2 / plane 3
+        for x in range(8):
+            bit = 7 - x
+            g[y][x] = ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1) \
+                    | (((p2 >> bit) & 1) << 2) | (((p3 >> bit) & 1) << 3)
+    return g
+```
+
+Encode with the inverse. A 16x16 cell is two 16x8 blocks: top strip and bottom
+strip.
+
+Tile word encoding:
+
+```
+address = W & $FFC0                  # SNES address inside the source bank
+source bank = $8E + (W & $3F)        # bank value used by the engine
+file offset = ((source_bank & $7F) << 15 | (address & $7FFF)) & (romSize-1)
+```
+
+The 1 MB LoROM mirrors banks above `$9F`, so e.g. source bank `$AD` maps to
+ROM bank `$8D` and `$AA` maps to ROM bank `$8A`.
+
+### 2.4 Build the animation frames
+
+The Massive Orc implementation uses 16 tile blocks:
+
+- four stages of the left 16x16 half: clean `L0`, light static `L1`, medium
+  static `L2`, heavy static `L3`;
+- four stages of the right half: `R0`..`R3`.
+
+Each stage is two 64-byte strips (top/bottom), so `8 cells * 2 = 16` blocks.
+The 12-step sequence is encoded in `s_massive_orc_corpse_steps[12][4]`:
+
+```
+frame 0: L3 R3    frame 4: L3 R1    frame 8:  L2 R0
+frame 1: L3 R2    frame 5: L1 R3    frame 9:  L1 R1
+frame 2: L2 R3    frame 6: L2 R1    frame 10: L1 R0
+frame 3: L2 R2    frame 7: L1 R2    frame 11: L0 R0 (clean)
+```
+
+Each step's four words are `[Ltop, Lbottom, Rtop, Rbottom]`. Generate static
+variants from the clean base by row shifts, dropped pixels, bright glitch
+pixels, and horizontal streaks, using only indices that exist in the enemy's
+palette. Keep the silhouette readable in every step; the point is that every
+animation frame shows the enemy corpse, not the generic human corpse.
+
+
+### 2.5 Piece-list trailer and why it matters
+
+The trailer begins immediately after the cell data:
+
+| Trailer byte | Meaning |
+|---|---|
+| `T0` | screen width bound (`$22` for lying corpse) |
+| `T1` | screen height bound (`$0E` for lying corpse) |
+| `T2` | grid size: **high nibble = rows, low nibble = columns** |
+| `T3 + cell` | per-cell flags: bit `$20` = skip cell, bits `$C0` = flips |
+
+For a 2-cell horizontal corpse (`L`, `R`) use `T2 = $12` (1 row, 2 columns).
+Cell traversal is **column-major** (for each column, iterate rows), so the
+node/linked-list order maps `L` to the left cell and `R` to the right cell.
+
+The per-cell flag bytes are required: the OAM builder reads one byte per cell
+starting at `T3`. For two cells, use `T3 = 0, T4 = 0`. Leaving the second
+byte as stale ROM data can set OAM H/V flip bits on the right half (this
+happened with a truncated 13-byte list; the fix is the 14-byte list).
+
+Typical lying-corpse trailer: `22 0E 12 00 00` (5 bytes for 2 cells). The
+existing custom piece list is 14 bytes total:
+
+```
+02 [4 tile words = 8 bytes] 22 0E 12 00 00
+```
+
+The trailer bounds `22 0E` keep culling and the cursor target box identical
+to the stock lying corpse; the zero cell flags keep both halves unflipped.
+
+### 2.6 Frame record layout
+
+For the custom animated frame, all eight facing offsets share one 12-word
+table:
+
+```
+bytes 0-7   : 1C 0C <enemy palette key> 00 00 00 00 00
+bytes 8-15  : 08 08 08 08 08 08 08 08   (all facings -> offset 0x08)
+bytes 16-39 : 12 copies of the piece-list pointer word
+              ($1BC0 for $9B:9BC0)
+bytes 40-207: zero padding
+```
+
+The frame record is 208 bytes because it replaces the kind `$0099` frame-1
+slot in the frame-data bank.
+
+### 2.7 Choose safe tile block and piece-list destinations
+
+Do not overwrite live sprite data. The previous `$94:9D80..$9E40` patch was
+actually referenced by another sprite kind; the current implementation moved
+the art to zero-filled padding gaps:
+
+- `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40, EE80, EEC0, EF00, EF40`
+- `$8D:D600, D640, D680`
+- `$8A:8080`
+
+To find safe blocks for a new enemy:
+
+1. Enumerate all kind frame lists and parse every valid piece-list pointer.
+2. Mark all referenced tile blocks `(bank, addr)`.
+3. Search the ROM for aligned, all-zero 64-byte blocks that are not
+   referenced; prefer padding gaps between data structures (e.g. `$8D:EC80..EF40`).
+4. Avoid overwriting stock frame/piece-list data. The shared dynamic piece-list
+   slot `$9B:9BC0` is already reused by the previous corpse patch; for a
+   second concurrent custom corpse variant, select a separate unused slot and
+   a separate frame record.
+5. Convert each destination to a tile word:
+   - bank `$8D` block at `addr`: low6 = `$1F` → source bank `$AD`,
+     word = `(addr & $FFC0) | $1F`;
+   - bank `$8A` block at `addr`: low6 = `$1C` → source bank `$AA`,
+     word = `(addr & $FFC0) | $1C`.
+
+For the Massive Orc, the tile blocks are assigned as:
+
+```
+blocks 0,1   L0 top/bottom   $8D:EC80 / $8D:ECC0
+blocks 2,3   L1 top/bottom   $8D:ED00 / $8D:ED40
+blocks 4,5   L2 top/bottom   $8D:ED80 / $8D:EDC0
+blocks 6,7   L3 top/bottom   $8D:EE00 / $8D:EE40
+blocks 8,9   R0 top/bottom   $8D:EE80 / $8D:EEC0
+blocks 10,11 R1 top/bottom   $8D:EF00 / $8D:EF40
+blocks 12,13 R2 top/bottom   $8D:D600 / $8D:D640
+blocks 14,15 R3 top/bottom   $8D:D680 / $8A:8080
+```
+
+The installer `sr_corpse_art_install()` writes only the in-memory ROM copy:
+the 208-byte frame record, the initial 14-byte piece list, and all 16 tile
+blocks from `s_massive_orc_corpse_block_offsets`. The ROM file on disk is
+never modified.
+
+
+### 2.8 Runtime animation selection
+
+`sr_corpse_anim_wrapper()` is registered at `$80:ABBC`:
+
+- The field update loop calls `$80:ABBC` for every active object every frame
+  with `X = object slot`.
+- On an animation tick, `$80:ABBC` reads the next frame word from the object's
+  `$120C` offset and queues that step's piece-list strips.
+- Before calling the original routine, the wrapper checks that the slot is a
+  mapped Massive Orc corpse (`s_corpse_variants`, kind `$0099`, frame 1), then
+  computes:
+
+```c
+step = clamp(((off - 0x08) >> 1), 0, 11);
+```
+
+and calls `sr_corpse_set_piece_step(step)`, which rewrites the piece-list
+count + four tile words. The trailer is left constant.
+- Each animation step points at distinct static tile blocks, so the queued
+  uploads reference different tile data even when several corpses animate at
+  different steps in one frame.
+- The cache `s_corpse_piece_step` avoids redundant writes; it is reset by
+  `sr_corpse_art_install()`.
+
+If adding a second custom enemy variant, generalize this table rather than
+hardcoding the Massive Orc data: add per-variant fields for the frame index,
+piece-list offset, step count/table, and block destinations, then make the
+frame wrapper redirect to each variant's frame and the animation wrapper write
+to that variant's piece-list slot. The current frame-1 slot and `$9B:9BC0`
+slot hold the Massive Orc art; a second simultaneous variant needs its own
+frame record and piece-list slot.
+
+### 2.9 Verification checklist
+
+For the Massive Orc implementation, the following was verified:
+
+1. **Animation progression**: with a probe spawning kind `$0099` / script
+   `$0090` against `saves/slot_03.state`, object `$120C` advances
+   `08 → 0A → ... → 20`; the piece-list words advance through all 12 steps;
+   final `$1054 = $8001`, `$141C = $0001` (decal flag), `$1474 = $0004`.
+2. **Full-size game check**: probe screenshots show the orc corpse in every
+   animation step, ending on the clean resting orc. `$80:ABBC` updates every
+   step and all 12 frames are visible before the decal flag is set.
+3. **Palette check**: after setting the custom frame's palette key to `$06`,
+   the live CGRAM row selected by the corpse's OAM attribute matches
+   `$8D:F28C` (the living Massive Orc palette) and 254/254 opaque pixels in
+   the final frame match the key-`$06` palette colors.
+4. **OAM/trailer check**: left and right cells have the same unflipped
+   attributes, OAM tile bases match the piece-cell node values, and the
+   VRAM tile blocks land at those bases.
+5. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
+   `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
+   original extents `FFFC,0005,FFF8,0008,0004`.
+6. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
+   scenarios (`5800/5800`, `3000/3000`, `2400/2400`, `10000/10000`,
+   `14000/14000`, fallback `0`).
+
+Reusable probe checks:
+
+- spawn with `func_table_call_jsr($80A7C2)` (`kind=$0099`, x=slot for script
+  `$0090` or x=X for script `$0152`, y, z, script);
+- dump object fields `$1054`, `$10AC`, `$120C`, `$141C`, `$1474`, `$3F5C`;
+- dump OAM shadow at WRAM `$3CE4` and inspect tile/attr bytes;
+- search VRAM ($0000..$FFFF) for the expected 64-byte tile block patterns;
+- dump CGRAM and compare the selected OBJ palette row to
+  `$8D:F1CC + key*32`.
+
+
+---
+
+## 3. Pitfalls that cost time in the Massive Orc work
+
+1. **SNES 4bpp tiles are row-interleaved words**, not sequential bitplanes.
+   Decoding as `plane0[8], plane1[8], plane2[8], plane3[8]` produces garbage
+   colors and shapes.
+2. **A 64-byte block is 16x8 (two tiles side by side)**, not 8x16. A 16x16
+   cell is top strip + bottom strip.
+3. **The piece-list trailer's grid nibble is rows in the high nibble,
+   columns in the low nibble**, and cell traversal is column-major.
+4. **The OAM loop reads one flag byte per cell after the trailer**. Do not
+   truncate the piece list; include a zero byte for every cell (the 2-cell
+   orc needs `22 0E 12 00 00`).
+5. **Colors are dynamic palette indices, not fixed RGB**. Match the enemy by
+   setting the frame header byte 2 to the enemy's palette key; do not assume
+   the corpse uses palette row 1 or the generic corpse palette.
+6. **Tile words can point at mirrored ROM banks.** Banks `$A0..` wrap in
+   1 MB LoROM; verify the file offset formula rather than assuming bank
+   `$8D` can only be addressed as `$8D`.
+7. **The old `$94:9D80..$9E40` blocks were live data for another sprite.**
+   Always enumerate `$9B/$9C` piece lists and mark source tile blocks before
+   choosing destinations.
+8. **Keep stock lying-corpse bounds in the trailer** (`22 0E`). A tall
+   standing-sprite trailer makes the cull test treat the corpse as off-screen,
+   skips the decal flag, and enlarges the cursor target box.
+9. **Zero extents/z in the frame header** prevent the corpse from floating
+   above the floor; the stock corpse frame used zero extents/z after the fix.
+10. **`$1936` / script `$0282` is the only other frame-1 user.** Redirect it
+    to frame 0 and restore its original frame-1 extents/z values whenever
+    repurposing frame 1.
+11. **Do not rely on `$80:AD9F` being entered through the function table for
+    per-frame animation ticks.** `$80:ABBC` is the per-object animation update
+    path that queues strips and is the reliable hook for per-step art.
+12. **Test with a probe that inspects WRAM/VRAM/OAM/CGRAM**, not just
+    screenshots: palette slot assignment, OAM flip bits, and cell tile bases
+    are easier to catch in raw tables than by eye.
+
