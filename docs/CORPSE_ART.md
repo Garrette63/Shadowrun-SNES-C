@@ -452,26 +452,33 @@ sparkle read as blood:
   is consumed. Other enemy deaths have no ORC pending entry, so their
   sparkles are unchanged; object slots are cleared from the ring when reused
   or when their kind no longer equals `$009E`.
-- **Recolor per object via the palette key field.** The frame header's byte 2
-  is copied into object field `$1264+slot`; the projection routine at
-  `$80:B1DB` passes that key to the palette allocator (`$80:AA97`). For marked
-  sparkle slots, the native tick and `sr_corpse_project_wrapper()` force
-  `$1264+slot = $45`, so only that object allocates palette row key `$45`.
-  Key `$45` is unused by every stock frame header (frame keys end at `$44`)
-  but is still inside the allocator's reset map (keys `0..$45`).
-- **Override only the marked object's OBJ CGRAM row.** Do **not** patch the
-  stock ROM palette row for key `$45` (`$8D:FA6C`): that row is the
-  Nuyen/UI grayscale palette, so patching it turns the Nuyen color red even
-  when no corpse sparkle is active. Instead the native layer wraps the palette
-  uploader `$81:A8D5`: after the original upload, it reads the allocator's
-  key→row entry at `$1802 + key*2` (for key `$45` that is `$188C`; value is
-  `palette_row * 2`, or `$FFFF` when unused). If allocated to OBJ row 0..7, it
-  writes `s_massive_orc_blood_palette[15]` directly into CGRAM words
-  `$80 + palette_row*16 + 1..15` using `$2121/$2122`. This touches only the
-  dynamic OBJ half of CGRAM; the ROM row and all BG palettes (including the
-  Nuyen/UI palette) stay untouched. The ramp keeps the sparkle's shape and
-  motion: dark indices `7/8/13` become deep blood reds, index `15` becomes
-  vivid blood red, and the bright highlight index `11` becomes arterial red.
+- **Use an existing stock red palette, not `$45` or CGRAM writes.** Key `$45`
+  is the Nuyen/UI palette and is shared by the Nuyen display's palette row.
+  Reusing key `$45`, patching its ROM row (`$8D:FA6C`), or overriding the OBJ
+  CGRAM row allocated to it can turn Nuyen red. Instead the blood sparkle uses
+  the existing stock palette key **`$26`**, whose indices `1..5` are already a
+  red ramp (`(31,4,3)`, `(26,3,3)`, `(20,2,2)`, `(14,1,1)`, `(8,0,0)`). No
+  palette bytes or CGRAM entries are modified anywhere.
+- **Give marked effects a private remapped tile copy.** The stock `$009E`
+  sparkle art uses palette indices `7, 8, 11, 13, 15` under key `$02`. A
+  64-byte remapped top tile block (same shape, indices mapped `7->4`, `8->3`,
+  `11->1`, `13->5`, `15->2`) is placed in an unreferenced bank-`$95` tile slot
+  at file `$AEF40` (`$95:EF40`); the installer patches only that tile block in
+  the in-memory ROM copy. The stock `$009E` piece list at `$9C:85B1` (file
+  `$E05B1`) is `01 44 8D 00 80 ...`: count 1, top word `$8D44`, bottom word
+  `$8000`. Its four tile-word bytes at file `$E05B2` are swapped per object
+  (`47 EF 00 80` for marked objects, `44 8D 00 80` for others); the bottom
+  word stays the stock empty `$8000` block. The frame/piece-list count and
+  trailer are left intact.
+- **Apply the swap per object before the engine reads the piece list.**
+  `sr_corpse_effect_art_select(slot)` runs in the `$80:ABBC` animation wrapper,
+  the `$80:B1DB` projection wrapper, and after the `$80:D12C` frame-set
+  wrapper for kind `$009E`. For marked slots it swaps the shared piece-list
+  words to `47 EF 00 80` and sets object `$1264+slot = $26`; for unmarked
+  `$009E` slots it restores `44 8D 00 80` and key `$02`. Non-`$009E` wrappers
+  also restore the stock words whenever the shared list was left in blood
+  form. Marked objects therefore render the remapped red tile art through the
+  stock key-`$26` palette, while all other sparkles keep stock art/key `$02`.
 
 The pending ring is consumed when a later sparkle matches; if a death path
 spawns the sparkle just before the corpse, a 30-frame recent-sparkle ring lets
@@ -516,12 +523,14 @@ For the Massive Orc implementation, the following was verified:
 6. **Blood sparkle check**: a lethal `$80:8691` hit on the saved Massive Orc
    (`saves/slot_03.state`) spawns `$00A1` damage number, `$0099` corpse, then
    `$009E`/`$015E` sparkle at the victim's coordinates. The sparkle object's
-   `$1264` palette key becomes `$0045`; after `$81:A8D5`, its allocated OBJ
-   CGRAM row's 15 colors equal `s_massive_orc_blood_palette` and a probe
-   screenshot shows the sparkle as a red blood burst. The stock ROM palette row
-   at `$8D:FA6C` (Nuyen/UI grayscale) and all BG CGRAM rows remain unchanged;
-   a standalone `$009E`/`$015E` spawn with no pending ORC corpse keeps
-   `$1264 = $0002` and the original key-`$02` palette.
+   `$1264` palette key becomes `$0026`; while it is projected the shared
+   piece-list tile-word bytes are temporarily `47 EF 00 80` (stock
+   `44 8D 00 80` otherwise), its CGRAM row is the stock key-`$26` red palette,
+   and a probe screenshot shows the sparkle as a red blood burst. No palette
+   bytes or CGRAM entries are written by the mod (the Nuyen/UI key-`$45` row
+   `$8D:FA6C` stays stock). A standalone `$009E`/`$015E` spawn with no pending
+   ORC corpse keeps `$1264 = $0002` and the stock `44 8D 00 80` words/key-`$02`
+   palette.
 7. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
@@ -606,17 +615,22 @@ Reusable probe checks:
     not replace the full vertical roll used for the face-down variant. Apply
     the vertical flip plus `8 -> 3`, `9 -> 4` remap to every stage so the
     face-down animation matches the face-up glitch cycle.
-17. **The palette allocator's key map only covers keys `0..$45`; stock frames
-    use `0..$44`.** Do not choose a palette key above `$45` for per-object
-    recolors: `$80:AA97` indexes a reset map at `$1802 + key*2`, and a key
-    above `$45` reads uninitialized WRAM. Key `$45` is the safe unused slot, but
-    **never patch its ROM palette row `$8D:FA6C`** — that is the Nuyen/UI
-    grayscale palette. Override only the dynamic OBJ CGRAM row allocated to the
-    marked key-`$45` object after `$81:A8D5`; BG CGRAM and the ROM row stay
-    stock, so the Nuyen color does not change.
-18. **The engine's OAM attribute palette row is `(attr >> 1) & 7`, not
-    `attr & 7`.** For the corpse key-`$06` row the OAM attr is `0x24` (row 2);
-    for the blood sparkle key-`$45` row it is `0x22` (row 1). Always verify the
-    live CGRAM row using `(attr >> 1) & 7` so you do not compare the wrong
-    palette row.
+17. **Do not use key `$45` for the death sparkle recolor.** Key `$45` is the
+    Nuyen/UI palette; reusing it (or patching its ROM row `$8D:FA6C` / its
+    allocated OBJ CGRAM row) makes Nuyen share the blood palette and turn red.
+    Use an existing stock palette with the needed colors instead: key `$26`
+    already has a 5-step red ramp at indices `1..5`, so remap the sparkle tile
+    indices (`7->4`, `8->3`, `11->1`, `13->5`, `15->2`) and leave every palette
+    byte and CGRAM entry untouched.
+18. **When swapping a shared piece list per object, start at the tile-word
+    bytes, not the piece-list base.** The `$009E` list at file `$E05B1` begins
+    with count byte `01`; the words start at `$E05B2`. Writing at `$E05B1`
+    corrupts the count (observed as `0x47`) and makes the effect disappear.
+    The remapped tile block must also be an unreferenced block (here bank `$95`
+    file `$AEF40`) and the swap applied before `$80:ABBC`/`$80:B1DB` read the
+    list, restoring stock words for all other objects.
+19. **The engine's OAM attribute palette row is `(attr >> 1) & 7`, not
+    `attr & 7`.** Verify CGRAM rows using that formula; e.g. the corpse
+    key-`$06` row appears at attr `0x24` (row 2) and the marked sparkle's
+    stock key-`$26` row appears at attr `0x22` (row 1).
 

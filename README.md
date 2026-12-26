@@ -302,14 +302,15 @@ created `extracted_data/` with its ROM bank files.
   stock corpse animation. The death sparkle effect (kind `$009E`; script
   `$015E` for the observed orc type, with sibling death-sparkle scripts using
   the same kind) that follows a Massive Orc death is matched by coordinates to
-  the recent custom corpse via a short-lived pending ring and recolored per
-  object by
-  forcing its palette key field `$1264+slot` to unused key `$45`; after the
-  `$81:A8D5` palette upload, a wrapper writes the blood ramp directly into the
-  dynamic OBJ CGRAM row allocated to key `$45`. The stock ROM palette row at
-  `$8D:FA6C` (used by the Nuyen/UI grayscale palette) and all BG CGRAM rows are
-  left untouched. Sparkles from other deaths have no pending ORC corpse match
-  and keep the stock key `$02` palette.
+  the recent custom corpse via a short-lived pending ring. Rather than
+  touching palette `$45` (the Nuyen/UI palette) or any CGRAM entry, marked
+  sparkles use the existing stock red palette key `$26` and a private remapped
+  copy of the sparkle tile stored in unreferenced bank-`$95` block `$95:EF40`
+  (file `$AEF40`). Per-object wrappers swap the shared `$009E` piece-list tile
+  words between stock `44 8D 00 80` and blood `47 EF 00 80` and set
+  `$1264+slot` to `$26` only for marked objects. No palette or CGRAM bytes are
+  modified, so the Nuyen color stays intact; sparkles from other deaths keep
+  stock art and key `$02`.
   The stock generic corpse frames 0/2, animated blood-pool frame-1 behaviour
   and `$00A1` damage numbers remain unchanged. The full art/palette/placement
   workflow for adding another enemy's corpse is documented in

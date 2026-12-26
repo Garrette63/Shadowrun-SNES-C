@@ -39,13 +39,16 @@
  * Tile words use the engine 0x8E+low6 bank calculation: $AD->$8D, $AA->$8A,
  * $95->$95, $91->$91.  The old $94:9D80..9E40 tile patch is gone.
  *
- * The normal Massive Orc death sparkle (kind $009E, frame 0, script $015E) is
- * recolored to blood only when matched to a recent custom orc corpse: the
- * runtime forces the marked object's palette key field $1264 to unused key
- * $45, then overwrites the CGRAM OBJ palette row allocated to key $45 with
- * s_massive_orc_blood_palette after the normal palette upload.  The stock ROM
- * palette row for key $45 (used by the Nuyen/UI palette) is never modified.
- * Unmarked kind-$009E effects keep their stock palette key $02.
+ * The normal Massive Orc death sparkle (kind $009E, frame 0) is recolored to
+ * blood only when matched to a recent custom orc corpse.  This uses the
+ * existing stock red palette key $26, not any new/shared palette write: the
+ * sprite piece list at $9C:85B1 (file $E05B1) has its top tile word swapped
+ * per object from stock $8D44 to blood variant word $EF47, which points to a
+ * remapped 64-byte tile block stored in an unreferenced bank-$95 slot at
+ * file $AEF40 ($95:EF40).  The bottom tile word stays the stock empty $8000
+ * block.  Marked objects get palette key $26; unmarked kind-$009E effects
+ * keep the stock palette key $02 and stock top tile word.  No CGRAM or Nuyen/
+ * UI-style palette row is modified at all.
  *
  * The blood-pool actor (type $1936) is redirected at runtime to frame 0
  * and its original frame-1 extent/z values are restored in object state.
@@ -236,18 +239,32 @@ static const uint16_t s_massive_orc_corpse_fsteps[12][4] = {
     { 0xD71Fu, 0x80DCu, 0xB203u, 0xB243u },
 };
 
-/* Blood palette for the Massive Orc death sparkle effect (kind $009E).
- * Key $45 is not referenced by any sprite frame header (all stock frame keys
- * end at $44), but it is inside the palette allocator's reset map (keys
- * 0..$45).  Its stock ROM palette row ($8D:FA6C) is shared by the Nuyen/UI
- * palette and must stay untouched; instead the runtime writes these 15 colors
- * directly into the CGRAM OBJ row dynamically allocated to marked key-$45
- * sparkle objects after the normal palette upload. */
-#define SR_CORPSE_BLOOD_PALETTE_KEY          0x45u
-static const uint16_t s_massive_orc_blood_palette[15] = {
-    0x531Fu, 0x044Au, 0x0890u, 0x0023u, 0x0428u,
-    0x1118u, 0x0423u, 0x0C6Au, 0x14AFu, 0x2112u,
-    0x10BFu, 0x0424u, 0x084Cu, 0x29DCu, 0x0C76u,
+/* Stock red palette key and remapped blood-sparkle tile art for kind $009E.
+ * Key $26 already has a 5-color red ramp at indices 1..5:
+ *   1=(31,4,3) 2=(26,3,3) 3=(20,2,2) 4=(14,1,1) 5=(8,0,0).
+ * The stock sparkle uses indices 7,8,11,13,15 under key $02; we remap those
+ * to key-$26 indices 4,3,1,5,2 respectively (dark outline/mid/bright red).
+ * The shared stock piece list at bank $9C address $85B1 (file $E05B1) starts
+ * with bytes `01 44 8D 00 80` (count 1, top word $8D44, bottom word $8000).
+ * Marked objects temporarily replace the 4 tile-word bytes with
+ * `47 EF 00 80` in the in-memory ROM copy (per-object wrapper swap), pointing
+ * the top 16x8 block at $95:EF40 (file $AEF40, an unreferenced tile block).
+ * No palette bytes or CGRAM entries are touched. */
+#define SR_CORPSE_BLOOD_PALETTE_KEY          0x26u
+#define SR_CORPSE_SPARKLE_PIECES_FILE_OFFSET 0xE05B1u
+#define SR_CORPSE_SPARKLE_WORDS_FILE_OFFSET  0xE05B2u /* piece list + 1 (words) */
+#define SR_CORPSE_BLOOD_SPARKLE_TILE_OFFSET  0xAEF40u
+static const uint8_t s_massive_orc_stock_sparkle_words[4] = {
+    0x44, 0x8D, 0x00, 0x80,
+};
+static const uint8_t s_massive_orc_blood_sparkle_words[4] = {
+    0x47, 0xEF, 0x00, 0x80,
+};
+static const uint8_t s_massive_orc_blood_sparkle_tile[64] = {
+    0x00, 0x00, 0x04, 0x04, 0x1E, 0x12, 0x4D, 0x73, 0xCA, 0x36, 0xC8, 0xB8, 0x60, 0x40, 0x00, 0x00,
+    0x00, 0x00, 0x08, 0x00, 0x20, 0x00, 0x80, 0x00, 0x01, 0x00, 0x04, 0x00, 0x30, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
 /* Kind $0099 frame 1 replacement (208 bytes):
