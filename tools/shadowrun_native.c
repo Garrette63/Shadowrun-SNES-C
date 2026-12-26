@@ -368,6 +368,7 @@ extern void gen_80A912(void) __attribute__((weak));
 extern void gen_80AA3C(void) __attribute__((weak));
 extern void gen_80ABBC(void) __attribute__((weak));
 extern void gen_80B1DB(void) __attribute__((weak));
+extern void gen_81A8D5(void) __attribute__((weak));
 
 #define SR_SLIME_KIND              0x0069u
 #define SR_SLIME_HURTABLE_FLAG     0x2000u
@@ -604,17 +605,21 @@ static uint8_t s_corpse_face_down[SR_CORPSE_SLOTS / 2u];
 /* Cheap PRNG state for the per-death face-up/face-down roll. */
 static uint32_t s_corpse_face_rng = 0x9E3779B9u;
 
-/* Massive Orc death sparkle effect (kind $009E / script $015E).  It is spawned
- * shortly after the custom corpse; mark only sparkles matched to a recent
- * mapped Massive Orc corpse and give them palette key $45 (blood palette row),
- * leaving every other kind-$009E sparkle on its stock key $02. */
+/* Massive Orc death sparkle effect (kind $009E; script $015E for the observed
+ * orc type, other death-sparkle variants use sibling scripts).  It is spawned
+ * near the custom corpse; mark only kind-$009E sparkles matched to a recent
+ * mapped Massive Orc corpse, give them unused palette key $45, and overwrite
+ * only the dynamic OBJ CGRAM row allocated to that key with the blood ramp
+ * (the stock key-$45 ROM row is the Nuyen/UI palette and stays untouched).
+ * Every other sparkle remains on its stock palette key ($02). */
 #define SR_CORPSE_SPARKLE_KIND      0x009Eu
-#define SR_CORPSE_SPARKLE_SCRIPT    0x015Eu
 #define SR_OBJECT_PALETTE_KEY_BASE  0x1264u
 #define SR_CORPSE_BLOOD_PENDING_MAX 4u
+#define SR_CORPSE_BLOOD_RECENT_MAX  4u
 #define SR_CORPSE_BLOOD_EFFECT_MAX  8u
 #define SR_CORPSE_BLOOD_PENDING_FRAMES 90u
-#define SR_CORPSE_BLOOD_COORD_TOLERANCE 16u
+#define SR_CORPSE_BLOOD_RECENT_FRAMES 30u
+#define SR_CORPSE_BLOOD_COORD_TOLERANCE 32u
 
 typedef struct {
     bool active;
@@ -622,7 +627,15 @@ typedef struct {
     uint8_t frames_left;
 } SrCorpseBloodPending;
 
+typedef struct {
+    bool active;
+    uint16_t slot, x, y, z;
+    uint8_t frames_left;
+} SrCorpseBloodRecentSparkle;
+
 static SrCorpseBloodPending s_corpse_blood_pending[SR_CORPSE_BLOOD_PENDING_MAX];
+static SrCorpseBloodRecentSparkle
+    s_corpse_blood_recent_sparkles[SR_CORPSE_BLOOD_RECENT_MAX];
 /* 0 = empty; otherwise object slot + 1. */
 static uint16_t s_corpse_blood_effects[SR_CORPSE_BLOOD_EFFECT_MAX];
 
@@ -679,21 +692,92 @@ static void sr_corpse_blood_add_pending(uint16_t x, uint16_t y, uint16_t z) {
     };
 }
 
+static bool sr_corpse_blood_near(uint16_t x1, uint16_t y1, uint16_t z1,
+                                 uint16_t x2, uint16_t y2, uint16_t z2) {
+    uint16_t dx = (x1 > x2) ? (uint16_t)(x1 - x2) : (uint16_t)(x2 - x1);
+    uint16_t dy = (y1 > y2) ? (uint16_t)(y1 - y2) : (uint16_t)(y2 - y1);
+    uint16_t dz = (z1 > z2) ? (uint16_t)(z1 - z2) : (uint16_t)(z2 - z1);
+    return dx <= SR_CORPSE_BLOOD_COORD_TOLERANCE &&
+           dy <= SR_CORPSE_BLOOD_COORD_TOLERANCE &&
+           dz <= SR_CORPSE_BLOOD_COORD_TOLERANCE;
+}
+
 static bool sr_corpse_blood_match_pending(uint16_t x, uint16_t y, uint16_t z) {
     for (unsigned i = 0; i < SR_CORPSE_BLOOD_PENDING_MAX; i++) {
         SrCorpseBloodPending *p = &s_corpse_blood_pending[i];
         if (!p->active) continue;
-        uint16_t dx = (x > p->x) ? (uint16_t)(x - p->x) : (uint16_t)(p->x - x);
-        uint16_t dy = (y > p->y) ? (uint16_t)(y - p->y) : (uint16_t)(p->y - y);
-        uint16_t dz = (z > p->z) ? (uint16_t)(z - p->z) : (uint16_t)(p->z - z);
-        if (dx <= SR_CORPSE_BLOOD_COORD_TOLERANCE &&
-            dy <= SR_CORPSE_BLOOD_COORD_TOLERANCE &&
-            dz <= SR_CORPSE_BLOOD_COORD_TOLERANCE) {
+        if (sr_corpse_blood_near(x, y, z, p->x, p->y, p->z)) {
             p->active = false; /* one sparkle belongs to this death */
             return true;
         }
     }
     return false;
+}
+
+static void sr_corpse_blood_clear_recent_slot(uint16_t slot) {
+    for (unsigned i = 0; i < SR_CORPSE_BLOOD_RECENT_MAX; i++) {
+        if (s_corpse_blood_recent_sparkles[i].active &&
+            s_corpse_blood_recent_sparkles[i].slot == slot)
+            s_corpse_blood_recent_sparkles[i].active = false;
+    }
+}
+
+static void sr_corpse_blood_add_recent_sparkle(uint16_t slot,
+                                               uint16_t x, uint16_t y, uint16_t z) {
+    SrCorpseBloodRecentSparkle *dst = NULL;
+    for (unsigned i = 0; i < SR_CORPSE_BLOOD_RECENT_MAX; i++) {
+        if (!s_corpse_blood_recent_sparkles[i].active) {
+            dst = &s_corpse_blood_recent_sparkles[i];
+            break;
+        }
+    }
+    if (!dst) {
+        dst = &s_corpse_blood_recent_sparkles[0];
+        for (unsigned i = 1; i < SR_CORPSE_BLOOD_RECENT_MAX; i++) {
+            if (s_corpse_blood_recent_sparkles[i].frames_left <
+                dst->frames_left)
+                dst = &s_corpse_blood_recent_sparkles[i];
+        }
+    }
+    *dst = (SrCorpseBloodRecentSparkle){
+        .active = true, .slot = slot, .x = x, .y = y, .z = z,
+        .frames_left = SR_CORPSE_BLOOD_RECENT_FRAMES,
+    };
+}
+
+/* A sparkle may be spawned just before the corpse on some death paths; match
+ * an already-spawned kind-$009E object when a mapped ORC corpse arrives. */
+static void sr_corpse_blood_match_recent_sparkles(uint8_t *w,
+                                                  uint16_t x, uint16_t y,
+                                                  uint16_t z) {
+    for (unsigned i = 0; i < SR_CORPSE_BLOOD_RECENT_MAX; i++) {
+        SrCorpseBloodRecentSparkle *s = &s_corpse_blood_recent_sparkles[i];
+        if (!s->active) continue;
+        if (!sr_corpse_blood_near(x, y, z, s->x, s->y, s->z)) continue;
+        sr_corpse_blood_mark_effect(w, s->slot);
+        s->active = false;
+    }
+}
+
+/* Write the blood ramp into the CGRAM OBJ row the allocator gave to key $45.
+ * The ROM palette row for key $45 (used by the Nuyen/UI palette) stays stock;
+ * the palette uploader at $81:A8D5 runs first, then this overwrites only the
+ * dynamically allocated OBJ row (CGRAM words $80..$FF) while marked key-$45
+ * sparkles are present. */
+static void sr_corpse_blood_apply_cgram(void) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    uint16_t entry = sr_wram_rd16(w,
+        0x1802u + (uint16_t)(SR_CORPSE_BLOOD_PALETTE_KEY * 2u));
+    if (entry == 0xFFFFu || (entry & 1u) || entry >= 16u) return;
+    uint16_t pal_row = (uint16_t)(entry >> 1);   /* 0..7 */
+    uint16_t dst = (uint16_t)(0x80u + pal_row * 16u);
+    for (unsigned i = 0; i < 15u; i++) {
+        bus_write8(0, 0x2121, (uint8_t)(dst + 1u + i));
+        uint16_t color = s_massive_orc_blood_palette[i];
+        bus_write8(0, 0x2122, (uint8_t)(color & 0xFFu));
+        bus_write8(0, 0x2122, (uint8_t)(color >> 8));
+    }
 }
 
 static void sr_corpse_blood_tick(uint8_t *w) {
@@ -702,6 +786,18 @@ static void sr_corpse_blood_tick(uint8_t *w) {
         if (!p->active) continue;
         if (p->frames_left > 0) p->frames_left--;
         if (p->frames_left == 0) p->active = false;
+    }
+    for (unsigned i = 0; i < SR_CORPSE_BLOOD_RECENT_MAX; i++) {
+        SrCorpseBloodRecentSparkle *s = &s_corpse_blood_recent_sparkles[i];
+        if (!s->active) continue;
+        if (w && (s->slot >= SR_CORPSE_SLOTS ||
+                  sr_wram_rd16(w, SR_ACTOR_KIND_BASE + s->slot) !=
+                      SR_CORPSE_SPARKLE_KIND)) {
+            s->active = false;
+            continue;
+        }
+        if (s->frames_left > 0) s->frames_left--;
+        if (s->frames_left == 0) s->active = false;
     }
     for (unsigned i = 0; i < SR_CORPSE_BLOOD_EFFECT_MAX; i++) {
         uint16_t entry = s_corpse_blood_effects[i];
@@ -1125,8 +1221,11 @@ static void sr_corpse_spawn_wrapper(void) {
     if (w) {
         spawn_kind = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
         spawn_script = sr_wram_rd16(w, (uint32_t)((dp + 8u) & 0xFFFFu));
-        if (spawn_kind == SR_CORPSE_SPARKLE_KIND &&
-            spawn_script == SR_CORPSE_SPARKLE_SCRIPT) {
+        if (spawn_kind == SR_CORPSE_SPARKLE_KIND) {
+            /* Death sparkles are kind $009E; the script varies by enemy/effect
+             * (script $015E was observed for orc type $08F8, others use
+             * $015F/$0164...), so match the kind and coordinates, not a single
+             * script id. */
             rawx = sr_wram_rd16(w, (uint32_t)((dp + 2u) & 0xFFFFu));
             rawy = sr_wram_rd16(w, (uint32_t)((dp + 4u) & 0xFFFFu));
             rawz = sr_wram_rd16(w, (uint32_t)((dp + 6u) & 0xFFFFu));
@@ -1205,9 +1304,13 @@ static void sr_corpse_spawn_wrapper(void) {
         if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
             /* A reused object slot loses any previous blood-effect tag. */
             sr_corpse_blood_clear_effect(slot);
-            if (sparkle_spawn &&
-                sr_corpse_blood_match_pending(rawx, rawy, rawz)) {
-                sr_corpse_blood_mark_effect(w, slot);
+            sr_corpse_blood_clear_recent_slot(slot);
+            if (sparkle_spawn) {
+                if (sr_corpse_blood_match_pending(rawx, rawy, rawz)) {
+                    sr_corpse_blood_mark_effect(w, slot);
+                } else {
+                    sr_corpse_blood_add_recent_sparkle(slot, rawx, rawy, rawz);
+                }
             }
             s_corpse_variants[slot >> 1] =
                 (variant != 0u && variant <= 255u) ? (uint8_t)variant : 0;
@@ -1224,6 +1327,8 @@ static void sr_corpse_spawn_wrapper(void) {
                 }
                 if (have_blood_coord) {
                     sr_corpse_blood_add_pending(blood_x, blood_y, blood_z);
+                    sr_corpse_blood_match_recent_sparkles(w, blood_x, blood_y,
+                                                          blood_z);
                 }
                 s_corpse_face_down[slot >> 1] =
                     sr_corpse_roll_face_down(slot, rawx, rawy, rawz,
@@ -1383,6 +1488,15 @@ static void sr_corpse_anim_wrapper(void) {
     if (gen_80ABBC) gen_80ABBC();
 }
 
+/* Palette upload wrapper at $81:A8D5: after the game uploads the stock ROM
+ * palette rows, overwrite only the CGRAM OBJ row dynamically allocated to
+ * marked key-$45 sparkles with the blood ramp.  This leaves the stock key-$45
+ * ROM row (Nuyen/UI palette) and all BG CGRAM rows untouched. */
+static void sr_corpse_palette_wrapper(void) {
+    if (gen_81A8D5) gen_81A8D5();
+    sr_corpse_blood_apply_cgram();
+}
+
 /* Per-object projection/OAM wrapper.  $80:B1DB is called from the sprite
  * projection loop with Y = object slot; select the pose before it reads the
  * piece-list trailer and builds OAM entries, so multiple corpses at different
@@ -1515,13 +1629,12 @@ static void sr_corpse_art_install(void) {
         SR_ROM_PATCH(s_massive_orc_corpse_block_offsets[i],
                      s_massive_orc_corpse_tiles + i * 64u, 64u);
     }
-    SR_ROM_PATCH(SR_CORPSE_BLOOD_PALETTE_FILE_OFFSET,
-                 s_massive_orc_blood_palette,
-                 sizeof(s_massive_orc_blood_palette));
 #undef SR_ROM_PATCH
     s_corpse_piece_pose = -1;
     s_corpse_piece_step = -1;
     memset(s_corpse_blood_pending, 0, sizeof(s_corpse_blood_pending));
+    memset(s_corpse_blood_recent_sparkles, 0,
+           sizeof(s_corpse_blood_recent_sparkles));
     memset(s_corpse_blood_effects, 0, sizeof(s_corpse_blood_effects));
 }
 
@@ -1554,6 +1667,7 @@ void sr_native_register(void) {
     if (gen_80D12C) func_table_register(0x80D12Cu, sr_corpse_frame_wrapper);
     if (gen_80ABBC) func_table_register(0x80ABBCu, sr_corpse_anim_wrapper);
     if (gen_80B1DB) func_table_register(0x80B1DBu, sr_corpse_project_wrapper);
+    if (gen_81A8D5) func_table_register(0x81A8D5u, sr_corpse_palette_wrapper);
     if (sr_mouse_register) sr_mouse_register();
 }
 

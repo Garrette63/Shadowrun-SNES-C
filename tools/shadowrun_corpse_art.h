@@ -42,9 +42,10 @@
  * The normal Massive Orc death sparkle (kind $009E, frame 0, script $015E) is
  * recolored to blood only when matched to a recent custom orc corpse: the
  * runtime forces the marked object's palette key field $1264 to unused key
- * $45, and this installer patches key $45's in-memory palette row at file
- * 0x6FA6C ($8D:FA6C) with s_massive_orc_blood_palette.  Unmarked kind-$009E
- * effects keep their stock palette key $02.
+ * $45, then overwrites the CGRAM OBJ palette row allocated to key $45 with
+ * s_massive_orc_blood_palette after the normal palette upload.  The stock ROM
+ * palette row for key $45 (used by the Nuyen/UI palette) is never modified.
+ * Unmarked kind-$009E effects keep their stock palette key $02.
  *
  * The blood-pool actor (type $1936) is redirected at runtime to frame 0
  * and its original frame-1 extent/z values are restored in object state.
@@ -237,13 +238,12 @@ static const uint16_t s_massive_orc_corpse_fsteps[12][4] = {
 
 /* Blood palette for the Massive Orc death sparkle effect (kind $009E).
  * Key $45 is not referenced by any sprite frame header (all stock frame keys
- * end at $44), but it is inside the palette allocator's reset map (which
- * covers keys 0..$45).  Its palette row lives at $8D:F1CC + $45*32 = file
- * $6FA6C and stays inside bank $8D (30 bytes through $6FA8A).  The installer
- * overwrites that in-memory ROM row so the marked sparkle object's palette key
- * $45 resolves to a blood-red ramp while all unmarked effects keep key $02. */
+ * end at $44), but it is inside the palette allocator's reset map (keys
+ * 0..$45).  Its stock ROM palette row ($8D:FA6C) is shared by the Nuyen/UI
+ * palette and must stay untouched; instead the runtime writes these 15 colors
+ * directly into the CGRAM OBJ row dynamically allocated to marked key-$45
+ * sparkle objects after the normal palette upload. */
 #define SR_CORPSE_BLOOD_PALETTE_KEY          0x45u
-#define SR_CORPSE_BLOOD_PALETTE_FILE_OFFSET  0x6FA6Cu
 static const uint16_t s_massive_orc_blood_palette[15] = {
     0x531Fu, 0x044Au, 0x0890u, 0x0023u, 0x0428u,
     0x1118u, 0x0423u, 0x0C6Au, 0x14AFu, 0x2112u,

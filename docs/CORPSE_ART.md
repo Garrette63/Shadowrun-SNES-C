@@ -433,8 +433,11 @@ on `saves/slot_03.state`:
 
 1. damage number kind `$00A1` / script `$010F`;
 2. the corpse kind `$0099` / script `$0090`;
-3. about 15 frames later, a sparkle effect kind `$009E` frame 0 / script
-   `$015E` at the victim's position (about 1 x / 4 y units away).
+3. about 15 frames later, a sparkle effect kind `$009E` frame 0 at the
+   victim's position (about 1 x / 4 y units away). Script `$015E` was observed
+   for orc type `$08F8`; sibling death-sparkle scripts such as `$015F` / `$0164`
+   use the same kind `$009E` art, so matching is by kind and coordinates, not a
+   single script id.
 
 The `$009E` frame header uses palette key `$02` and its one-frame sparkle art
 uses palette indices `7, 8, 11, 13, 15`. To make only the Massive Orc death
@@ -443,8 +446,8 @@ sparkle read as blood:
 - **Associate the sparkle with the recent custom corpse.** When the spawn
   wrapper recognizes a mapped ORC corpse variant, it records the victim's
   world coordinates in a small pending ring (`s_corpse_blood_pending`, 4
-  entries, 90-frame lifetime). When a kind `$009E` / script `$015E` spawn
-  happens within 16 units in x/y/z of a pending ORC corpse coordinate, the
+  entries, 90-frame lifetime). When any kind `$009E` sparkle spawn happens
+  within 32 units in x/y/z of a pending ORC corpse coordinate, the
   new object slot is added to `s_corpse_blood_effects` and the pending entry
   is consumed. Other enemy deaths have no ORC pending entry, so their
   sparkles are unchanged; object slots are cleared from the ring when reused
@@ -456,14 +459,23 @@ sparkle read as blood:
   `$1264+slot = $45`, so only that object allocates palette row key `$45`.
   Key `$45` is unused by every stock frame header (frame keys end at `$44`)
   but is still inside the allocator's reset map (keys `0..$45`).
-- **Install a blood palette row at key `$45`.** The palette table base is
-  `$8D:F1CC`; key `$45` is at `$8D:F1CC + $45*32 = $8D:FA6C` (file offset
-  `0x6FA6C`, 30 bytes through `0x6FA8A`, safely inside bank `$8D`).
-  `sr_corpse_art_install()` overwrites that in-memory ROM row with
-  `s_massive_orc_blood_palette[15]`, a dark-maroon-to-bright-red ramp: the
-  dark indices `7/8/13` become deep blood reds, index `15` becomes vivid blood
-  red, and the bright highlight index `11` becomes arterial red. The stock
-  key-`$02` sparkle palette row is not modified.
+- **Override only the marked object's OBJ CGRAM row.** Do **not** patch the
+  stock ROM palette row for key `$45` (`$8D:FA6C`): that row is the
+  Nuyen/UI grayscale palette, so patching it turns the Nuyen color red even
+  when no corpse sparkle is active. Instead the native layer wraps the palette
+  uploader `$81:A8D5`: after the original upload, it reads the allocator's
+  key→row entry at `$1802 + key*2` (for key `$45` that is `$188C`; value is
+  `palette_row * 2`, or `$FFFF` when unused). If allocated to OBJ row 0..7, it
+  writes `s_massive_orc_blood_palette[15]` directly into CGRAM words
+  `$80 + palette_row*16 + 1..15` using `$2121/$2122`. This touches only the
+  dynamic OBJ half of CGRAM; the ROM row and all BG palettes (including the
+  Nuyen/UI palette) stay untouched. The ramp keeps the sparkle's shape and
+  motion: dark indices `7/8/13` become deep blood reds, index `15` becomes
+  vivid blood red, and the bright highlight index `11` becomes arterial red.
+
+The pending ring is consumed when a later sparkle matches; if a death path
+spawns the sparkle just before the corpse, a 30-frame recent-sparkle ring lets
+the arriving ORC corpse match and tag it retroactively.
 
 This keeps the shape/animation of the stock death sparkle while changing only
 the matched Massive Orc effect to blood colors. Other `$009E` spawns remain on
@@ -504,11 +516,12 @@ For the Massive Orc implementation, the following was verified:
 6. **Blood sparkle check**: a lethal `$80:8691` hit on the saved Massive Orc
    (`saves/slot_03.state`) spawns `$00A1` damage number, `$0099` corpse, then
    `$009E`/`$015E` sparkle at the victim's coordinates. The sparkle object's
-   `$1264` palette key becomes `$0045`; its OAM attribute selects the newly
-   allocated CGRAM row whose 15 colors equal `s_massive_orc_blood_palette`;
-   a probe screenshot shows the sparkle as a red blood burst. A standalone
-   `$009E`/`$015E` spawn with no pending ORC corpse keeps `$1264 = $0002` and
-   the stock key-`$02` palette (key-`$02` CGRAM row remains untouched).
+   `$1264` palette key becomes `$0045`; after `$81:A8D5`, its allocated OBJ
+   CGRAM row's 15 colors equal `s_massive_orc_blood_palette` and a probe
+   screenshot shows the sparkle as a red blood burst. The stock ROM palette row
+   at `$8D:FA6C` (Nuyen/UI grayscale) and all BG CGRAM rows remain unchanged;
+   a standalone `$009E`/`$015E` spawn with no pending ORC corpse keeps
+   `$1264 = $0002` and the original key-`$02` palette.
 7. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
@@ -596,8 +609,11 @@ Reusable probe checks:
 17. **The palette allocator's key map only covers keys `0..$45`; stock frames
     use `0..$44`.** Do not choose a palette key above `$45` for per-object
     recolors: `$80:AA97` indexes a reset map at `$1802 + key*2`, and a key
-    above `$45` reads uninitialized WRAM. Key `$45` is the safe unused slot and
-    its ROM palette row `$8D:FA6C` lies inside bank `$8D`.
+    above `$45` reads uninitialized WRAM. Key `$45` is the safe unused slot, but
+    **never patch its ROM palette row `$8D:FA6C`** — that is the Nuyen/UI
+    grayscale palette. Override only the dynamic OBJ CGRAM row allocated to the
+    marked key-`$45` object after `$81:A8D5`; BG CGRAM and the ROM row stay
+    stock, so the Nuyen color does not change.
 18. **The engine's OAM attribute palette row is `(attr >> 1) & 7`, not
     `attr & 7`.** For the corpse key-`$06` row the OAM attr is `0x24` (row 2);
     for the blood sparkle key-`$45` row it is `0x22` (row 1). Always verify the
