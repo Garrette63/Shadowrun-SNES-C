@@ -420,23 +420,25 @@ extern void gen_80AA3C(void) __attribute__((weak));
  * spawns object kind $0099 with script $0152 at the victim's position;
  * script $0152 shows kind $0099 frame 2 (the stock generic lying human
  * corpse) and calls command $5B to leave it as a static map decal.  Other
- * deaths use script $0090 / kind $0099 frame 0 for the small blood pool;
- * actor type $1936 / script $0282 uses kind $0099 frame 1 for the animated
- * blood pool.
+ * deaths use script $0090 / kind $0099 frame 0; frame 0 has eight facing
+ * variants (face 0 is the small blood pool, faces 1-7 are the stock generic
+ * lying corpse).  Actor type $1936 / script $0282 uses kind $0099 frame 1 for
+ * the animated blood pool.
  *
  * The actor definition table at $8D:B031 (7-byte entries at $8D:B031 + actor
  * type: flags, record pointer, stock sprite kind, actor script) identifies
  * actor types.  The table below maps each actor type to a corpse variant and
  * the kind $0099 frame that variant should use: the stock generic corpse
- * frame 2 for ordinary enemies, or the custom Massive Orc corpse frame 3 for
- * all stock-sprite kind $0061 (Massive Orc) actor types.  The art installer
- * adds frame 3 to kind $0099; generic corpses, blood pools and the animated
- * blood pool keep their stock frames 2, 0 and 1. */
+ * frames 0/2 for ordinary enemies, or the custom Massive Orc corpse frame 3
+ * for all stock-sprite kind $000A/$0061 (Massive Orc) actor types.  The art
+ * installer adds frame 3 to kind $0099; generic corpses, blood pools and the
+ * animated blood pool keep their stock frames 0/2 and 1. */
 #define SR_CORPSE_SLOTS             0x58u
 #define SR_CORPSE_KIND              0x0099u
 #define SR_CORPSE_GENERIC_FRAME     2u
 #define SR_CORPSE_MASSIVE_ORC_FRAME 3u
 #define SR_GENERIC_CORPSE_SCRIPT    0x0152u
+#define SR_BLOOD_POOL_SCRIPT        0x0090u
 
 typedef struct {
     uint16_t actor_type;
@@ -551,32 +553,32 @@ static const SrCorpseDef s_corpse_defs[] = {
     { 0x0CC5u, 0x0107u, SR_CORPSE_GENERIC_FRAME },  /* script $025 */
     /* humanoid sprite kind $010D (1 actor types) */
     { 0x15A8u, 0x010Du, SR_CORPSE_GENERIC_FRAME },  /* script $004 */
-    /* Orc sprite kind $000A (25 actor types) */
-    { 0x08D5u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $355 */
-    { 0x08DCu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
-    { 0x08E3u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $33E */
-    { 0x08EAu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0A6 */
-    { 0x08F1u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $129 */
-    { 0x08F8u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0B1 */
-    { 0x08FFu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $334 */
-    { 0x0906u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
-    { 0x090Du, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
-    { 0x0914u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $326 */
-    { 0x091Bu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0B1 */
-    { 0x0922u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
-    { 0x0929u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $339 */
-    { 0x0930u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2D1 */
-    { 0x0937u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
-    { 0x093Eu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
-    { 0x0945u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
-    { 0x094Cu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
-    { 0x0953u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2D1 */
-    { 0x095Au, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
-    { 0x0961u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $31D */
-    { 0x0968u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $359 */
-    { 0x096Fu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $228 */
-    { 0x0976u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
-    { 0x097Du, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
+    /* Massive Orc sprite kind $000A (25 actor types) */
+    { 0x08D5u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $355 */
+    { 0x08DCu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x08E3u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $33E */
+    { 0x08EAu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0A6 */
+    { 0x08F1u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $129 */
+    { 0x08F8u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0B1 */
+    { 0x08FFu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $334 */
+    { 0x0906u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
+    { 0x090Du, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x0914u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $326 */
+    { 0x091Bu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0B1 */
+    { 0x0922u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
+    { 0x0929u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $339 */
+    { 0x0930u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
+    { 0x0937u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
+    { 0x093Eu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x0945u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
+    { 0x094Cu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x0953u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
+    { 0x095Au, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
+    { 0x0961u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $31D */
+    { 0x0968u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $359 */
+    { 0x096Fu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $228 */
+    { 0x0976u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x097Du, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
 };
 
 #define SR_CORPSE_COUNT (sizeof(s_corpse_defs) / sizeof(s_corpse_defs[0]))
@@ -951,12 +953,13 @@ static void sr_assault_auto_tick(uint8_t *w) {
     }
 }
 
-/* Map a spawned generic corpse ($0099 / script $0152) to its victim's corpse
- * variant.  We match the spawn coordinates against actor slots (command $B8
- * has already cleared the actor's object kind, but its type and coordinates
- * remain in the actor arrays) and record the variant on the new object slot.
- * The command $D1 wrapper then substitutes the custom frame for variants
- * whose art is not the stock generic corpse frame. */
+/* Map a spawned death-remains object ($0099 / script $0152 or $0090) to its
+ * victim's corpse variant.  We match the spawn coordinates against actor
+ * slots (script $0152 runs after command $B8 cleared the actor's object kind,
+ * while script $0090 runs before the actor is removed; its type and
+ * coordinates remain in the actor arrays either way) and record the variant
+ * on the new object slot.  The command $D1 wrapper then substitutes the
+ * custom frame for variants whose art is not the stock generic corpse. */
 static void sr_corpse_spawn_wrapper(void) {
     uint8_t *w = bus_get_wram();
     uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
@@ -968,21 +971,32 @@ static void sr_corpse_spawn_wrapper(void) {
         spawn_kind = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
         spawn_script = sr_wram_rd16(w, (uint32_t)((dp + 8u) & 0xFFFFu));
         if (spawn_kind == SR_CORPSE_KIND &&
-            spawn_script == SR_GENERIC_CORPSE_SCRIPT) {
+            (spawn_script == SR_GENERIC_CORPSE_SCRIPT ||
+             spawn_script == SR_BLOOD_POOL_SCRIPT)) {
             rawx = sr_wram_rd16(w, (uint32_t)((dp + 2u) & 0xFFFFu));
             rawy = sr_wram_rd16(w, (uint32_t)((dp + 4u) & 0xFFFFu));
             rawz = sr_wram_rd16(w, (uint32_t)((dp + 6u) & 0xFFFFu));
-            for (uint16_t slot = 0; slot < SR_CORPSE_SLOTS; slot += 2u) {
-                if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != 0xFFFFu)
-                    continue;
-                uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
-                const SrCorpseDef *def = sr_corpse_def(type);
-                if (!def) continue;
-                if ((sr_wram_rd16(w, SR_ACTOR_X + slot) >> 2) != rawx ||
-                    (sr_wram_rd16(w, SR_ACTOR_Y + slot) >> 2) != rawy ||
-                    (sr_wram_rd16(w, SR_ACTOR_Z + slot) >> 2) != rawz) continue;
-                variant = (uint16_t)((def - s_corpse_defs) + 1u);
-                break;
+            if (spawn_script == SR_BLOOD_POOL_SCRIPT) {
+                /* Scripts $0068/$035C pass the victim's actor slot in the x
+                 * argument; script $0090 later copies the actor's real
+                 * coordinates onto the spawned object with command $82. */
+                uint16_t slot = rawx;
+                if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
+                    uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
+                    const SrCorpseDef *def = sr_corpse_def(type);
+                    if (def) variant = (uint16_t)((def - s_corpse_defs) + 1u);
+                }
+            } else {
+                for (uint16_t slot = 0; slot < SR_CORPSE_SLOTS; slot += 2u) {
+                    uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
+                    const SrCorpseDef *def = sr_corpse_def(type);
+                    if (!def) continue;
+                    if ((sr_wram_rd16(w, SR_ACTOR_X + slot) >> 2) != rawx ||
+                        (sr_wram_rd16(w, SR_ACTOR_Y + slot) >> 2) != rawy ||
+                        (sr_wram_rd16(w, SR_ACTOR_Z + slot) >> 2) != rawz) continue;
+                    variant = (uint16_t)((def - s_corpse_defs) + 1u);
+                    break;
+                }
             }
         }
     }
@@ -999,8 +1013,9 @@ static void sr_corpse_spawn_wrapper(void) {
 }
 
 /* Command $D1 sets an object's frame/direction.  Script $0152 requests the
- * generic corpse frame 2; for a Massive Orc corpse slot, redirect it to the
- * custom frame 3. */
+ * generic corpse frame 2 and script $0090 requests frame 0 (directional
+ * generic corpse/blood pool); for a Massive Orc corpse slot, redirect either
+ * to the custom frame 3. */
 static void sr_corpse_frame_wrapper(void) {
     uint8_t *w = bus_get_wram();
     uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
@@ -1008,11 +1023,12 @@ static void sr_corpse_frame_wrapper(void) {
         uint16_t slot = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
         uint16_t frame = sr_wram_rd16(w, (uint32_t)((dp + 2u) & 0xFFFFu));
         if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u &&
-            frame == SR_CORPSE_GENERIC_FRAME) {
+            (frame == 0u || frame == SR_CORPSE_GENERIC_FRAME)) {
             uint8_t variant = s_corpse_variants[slot >> 1];
             if (variant != 0u && variant <= SR_CORPSE_COUNT) {
                 uint8_t want = s_corpse_defs[variant - 1u].corpse_frame;
-                if (want != (uint8_t)frame) {
+                if (want == SR_CORPSE_MASSIVE_ORC_FRAME &&
+                    want != (uint8_t)frame) {
                     sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu), want);
                 }
             }

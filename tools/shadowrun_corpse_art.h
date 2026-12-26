@@ -1,12 +1,13 @@
 /* Custom Massive Orc corpse artwork.
  *
  * Object kind $0099 is the stock "death remains" kind.  Its frame 0 is the
- * small blood pool used by script $0090, frame 1 is the animated blood-pool
- * variant used by actor type $1936 / script $0282, and frame 2 is the generic
- * lying human corpse used by script $0152.  This header adds a fourth frame
- * (frame 3) holding a 32x32 lying Massive Orc corpse derived from the real
- * Massive Orc enemy sprite (object kind $0061).  The stock frames 0, 1 and 2
- * stay completely untouched for every other actor type.
+ * directional death remains used by script $0090 (face 0 is the small blood
+ * pool; faces 1-7 are the generic lying corpse), frame 1 is the animated
+ * blood-pool variant used by actor type $1936 / script $0282, and frame 2 is
+ * the generic lying human corpse used by script $0152.  This header adds a
+ * fourth frame (frame 3) holding a 32x32 lying Massive Orc corpse derived from
+ * the real Massive Orc enemy sprite (object kinds $000A/$0061).  The stock
+ * frames 0, 1 and 2 stay completely untouched for every other actor type.
  *
  * The runtime installer rewrites only unreferenced data in the loaded ROM
  * copy (never the ROM file on disk):
