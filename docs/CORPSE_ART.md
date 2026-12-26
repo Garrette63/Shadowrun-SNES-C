@@ -172,14 +172,18 @@ ROM bank `$8D` and `$AA` maps to ROM bank `$8A`.
 
 ### 2.4 Build the animation frames
 
-The Massive Orc implementation uses 16 tile blocks:
+The Massive Orc implementation uses 32 tile blocks: 16 for the face-up
+variant and 16 for the face-down variant.
 
-- four stages of the left 16x16 half: clean `L0`, light static `L1`, medium
-  static `L2`, heavy static `L3`;
-- four stages of the right half: `R0`..`R3`.
+- Face-up: four stages of the left 16x16 half (`L0`..`L3`: clean, light
+  static, medium static, heavy static) and four of the right half (`R0`..`R3`).
+- Face-down: four stages of the left half (`FL0`..`FL3`) and four of the right
+  half (`FR0`..`FR3`).
 
-Each stage is two 64-byte strips (top/bottom), so `8 cells * 2 = 16` blocks.
-The 12-step sequence is encoded in `s_massive_orc_corpse_steps[12][4]`:
+Each stage is two 64-byte blocks (top 8 rows and bottom 8 rows), so
+`16 cells * 2 = 32` blocks. The face-up 12-step sequence is encoded in
+`s_massive_orc_corpse_steps[12][4]`, and the face-down sequence in
+`s_massive_orc_corpse_fsteps[12][4]`:
 
 ```
 frame 0: L3 R3    frame 4: L3 R1    frame 8:  L2 R0
@@ -188,18 +192,36 @@ frame 2: L2 R3    frame 6: L2 R1    frame 10: L1 R0
 frame 3: L2 R2    frame 7: L1 R2    frame 11: L0 R0 (clean)
 ```
 
-Each step's four words are `[Ltop, Lbottom, Rtop, Rbottom]`. Generate static
-variants from the clean base by row shifts, dropped pixels, bright glitch
-pixels, and horizontal streaks, using only indices that exist in the enemy's
-palette. Keep the silhouette readable in every step; the point is that every
-animation frame shows the enemy corpse, not the generic human corpse.
+Each step's four words are `[Ltop, Lbottom, Rtop, Rbottom]` (face-up) or
+`[FLtop, FLbottom, FRtop, FRbottom]` (face-down). Generate static variants from
+the clean base by row shifts, dropped pixels, bright glitch pixels, and
+horizontal streaks, using only indices that exist in the enemy's palette. Keep
+the silhouette readable in every step; the point is that every animation frame
+shows the enemy corpse, not the generic human corpse.
 
-**Directional poses.** The orc corpse has two horizontal lying poses selected
-from the corpse object's facing direction `$11B4`:
+**Face-down variant.** The face-down art starts from the face-up cell grid and
+applies two deterministic changes to every stage:
 
-| Direction `$11B4` | Compass | Pose | Construction |
+1. **Vertical flip** each 16x16 cell (`rows[::-1]`). This corresponds to
+   rolling a body lying on its back over onto its stomach: the long axis
+   (head-right for E) stays unchanged, while the top/bottom limbs swap.
+2. **Convert the bright face/chest skin to green back armor**: remap palette
+   index `8 -> 3` and `9 -> 4`. Keep tan index `7` (hands/limbs), pink indices
+   `5/6`, brown indices `B..E`, and existing green armor `1..4`; the result
+   reads as the orc's armored back rather than a skin-facing chest.
+
+Applying this transform to `L0..L3` and `R0..R3` produces `FL0..FL3` and
+`FR0..FR3`; encode their top/bottom blocks into the second set of 16 tile
+blocks. No extra blocks are needed for west-facing poses: W swaps the two
+cells and sets the `0x40` H-flip flag on whichever face variant is active.
+
+**Directional poses.** The orc corpse has two horizontal lying directions
+selected from the corpse object's facing direction `$11B4`, each available in
+face-up or face-down form (four pose entries total):
+
+| Direction `$11B4` | Compass | Direction pose | Construction |
 |---|---|---|---|
-| 5, 6, 7, 0 | N, NE, E, SE | E | horizontal, head right (`L` + `R`) |
+| 5, 6, 7, 0 | N, NE, E, SE | E | horizontal, head right (`L` + `R` or `FL` + `FR`) |
 | 1, 2, 3, 4 | S, SW, W, NW | W | horizontal mirror (swap cells + `0x40` H-flip flags) |
 
 This mirrors the stock generic corpse grouping (faces 1–4 vs 5,6,7,0).
@@ -208,15 +230,27 @@ straight-down body looked wrong in the isometric view (and vertical trailer
 bounds such as `08 2A` also shifted the OAM anchor and set the `$0800`
 off-screen flag). Keep bodies horizontal even for south/north-facing deaths.
 
-Trailer fragments for the two poses:
+The four pose entries are `(direction, face)` = E-up, W-up, E-down, W-down.
+Every pose uses the same trailer fragments (only the face-specific step table
+and cell order change):
 
 ```
 E: 22 0E 12 00 00    (bounds 22 0E, 1 row x 2 cols, flags 00 00)
 W: 22 0E 12 40 40    (same grid/bounds, H-flip both cells)
 ```
 
-W reuses the same 16 tile blocks as E; only the cell order and per-cell
-H-flip flags change, so no extra tile blocks are needed.
+W reuses the active face variant's 16 tile blocks; only the cell order and
+per-cell H-flip flags change, so no extra tile blocks are needed.
+
+**Random face choice per death.** At corpse spawn, each mapped Massive Orc
+rolls a 50/50 face-up/face-down choice using `sr_corpse_roll_face_down()`. The
+native layer mixes the object slot, victim coordinates, captured facing
+direction, and current frame counter into a small xorshift/mix PRNG state
+(`s_corpse_face_rng`) that advances on every roll, so successive deaths vary
+while remaining reproducible for probe runs that spawn at the same state. The
+result is stored in `s_corpse_face_down[slot/2]` (0 = face-up, 1 = face-down)
+and cleared when the corpse slot is reused. Facing and face are independent:
+facing selects E or W, and the 50/50 roll selects face-up or face-down.
 
 
 ### 2.5 Piece-list trailer and why it matters
@@ -272,10 +306,14 @@ slot in the frame-data bank.
 
 Do not overwrite live sprite data. The previous `$94:9D80..$9E40` patch was
 actually referenced by another sprite kind; the current implementation moved
-the art to zero-filled padding gaps:
+the art to zero-filled padding gaps and unreferenced tile blocks:
 
-- `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40, EE80, EEC0, EF00, EF40`
-  (12 blocks), `$8D:D600, D640, D680` (3), `$8A:8080` (1)
+- Face-up 16 blocks: `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40,
+  EE80, EEC0, EF00, EF40` (12 blocks), `$8D:D600, D640, D680` (3), `$8A:8080`
+  (1).
+- Face-down 16 blocks: `$8D:D700` (1), `$8A:80C0` (1), `$95:F380, F700` (2),
+  and `$91:B100, B140, B180, B1C0, B200, B240, B280, B2C0, B300, B340, B380,
+  B3C0` (12 unreferenced tile blocks in bank `$91`).
 
 To find safe blocks for a new enemy:
 
@@ -294,28 +332,41 @@ To find safe blocks for a new enemy:
    - bank `$8D` block at `addr`: low6 = `$1F` → source bank `$AD`,
      word = `(addr & $FFC0) | $1F`;
    - bank `$8A` block at `addr`: low6 = `$1C` → source bank `$AA`,
-     word = `(addr & $FFC0) | $1C`.
+     word = `(addr & $FFC0) | $1C`;
+   - bank `$95` block at `addr`: low6 = `$07` → source bank `$95`,
+     word = `(addr & $FFC0) | $07`;
+   - bank `$91` block at `addr`: low6 = `$03` → source bank `$91`,
+     word = `(addr & $FFC0) | $03`.
 
-For the Massive Orc, the tile blocks are assigned as:
+For the Massive Orc, the 32 tile blocks are assigned as:
 
 ```
-blocks 0,1   L0 top/bottom   $8D:EC80 / $8D:ECC0
-blocks 2,3   L1 top/bottom   $8D:ED00 / $8D:ED40
-blocks 4,5   L2 top/bottom   $8D:ED80 / $8D:EDC0
-blocks 6,7   L3 top/bottom   $8D:EE00 / $8D:EE40
-blocks 8,9   R0 top/bottom   $8D:EE80 / $8D:EEC0
-blocks 10,11 R1 top/bottom   $8D:EF00 / $8D:EF40
-blocks 12,13 R2 top/bottom   $8D:D600 / $8D:D640
-blocks 14,15 R3 top/bottom   $8D:D680 / $8A:8080
+blocks 0,1   L0 top/bottom    $8D:EC80 / $8D:ECC0
+blocks 2,3   L1 top/bottom    $8D:ED00 / $8D:ED40
+blocks 4,5   L2 top/bottom    $8D:ED80 / $8D:EDC0
+blocks 6,7   L3 top/bottom    $8D:EE00 / $8D:EE40
+blocks 8,9   R0 top/bottom    $8D:EE80 / $8D:EEC0
+blocks 10,11 R1 top/bottom    $8D:EF00 / $8D:EF40
+blocks 12,13 R2 top/bottom    $8D:D600 / $8D:D640
+blocks 14,15 R3 top/bottom    $8D:D680 / $8A:8080
+
+blocks 16,17 FL0 top/bottom   $8D:D700 / $8A:80C0
+blocks 18,19 FL1 top/bottom   $95:F380 / $95:F700
+blocks 20,21 FL2 top/bottom   $91:B100 / $91:B140
+blocks 22,23 FL3 top/bottom   $91:B180 / $91:B1C0
+blocks 24,25 FR0 top/bottom   $91:B200 / $91:B240
+blocks 26,27 FR1 top/bottom   $91:B280 / $91:B2C0
+blocks 28,29 FR2 top/bottom   $91:B300 / $91:B340
+blocks 30,31 FR3 top/bottom   $91:B380 / $91:B3C0
 ```
 
 The installer `sr_corpse_art_install()` writes only the in-memory ROM copy:
-the 208-byte frame record, the initial 14-byte piece list, and all 16 tile
+the 208-byte frame record, the initial 14-byte piece list, and all 32 tile
 blocks from `s_massive_orc_corpse_block_offsets`. The ROM file on disk is
 never modified.
 
 
-### 2.8 Runtime animation and directional pose selection
+### 2.8 Runtime animation, directional pose, and face selection
 
 Two per-object wrappers select art before the engine reads the shared
 piece-list slot:
@@ -336,16 +387,23 @@ frame 1), computes:
 ```c
 step = clamp(((off - 0x08) >> 1), 0, 11);
 dir  = $11B4 & 7;                    // 0=SE,1=S,2=SW,3=W,4=NW,5=N,6=NE,7=E
-pose = dir_to_pose[dir];             // {0,1,1,1,1,0,0,0} = E,W,W,W,W,E,E,E
+dir_pose = dir_to_pose[dir];         // {0,1,1,1,1,0,0,0} = E,W,W,W,W,E,E,E
+face = s_corpse_face_down[slot/2] ? 1 : 0;
+pose = face * 2 + dir_pose;          // 0=E-up,1=W-up,2=E-down,3=W-down
 ```
 
 and calls `sr_corpse_set_piece_pose(pose, step)`, which rewrites all 14 bytes
-of the shared piece-list slot: count, four tile words (swapping the two cells
-for W), and the 5-byte pose trailer.
+of the shared piece-list slot: count, four tile words from the pose's step
+table (swapping the two cells for W), and the 5-byte pose trailer.
 
 - Each pose/step points at distinct static tile blocks, so queued uploads
   reference different tile data even when several corpses with different
-  directions animate in the same frame.
+  directions/faces animate in the same frame.
+- The face variant is chosen once at spawn (`s_corpse_face_down[slot/2]`) by a
+  50/50 PRNG roll that mixes slot, victim coordinates, facing direction, and
+  the SNES frame counter into `s_corpse_face_rng`; the flag and direction are
+  cleared when the corpse slot is reused. Both face variants share the same
+  E/W orientation and animation timing.
 - The shared trailer would be a conflict for multiple static corpses if it
   were only updated during animation ticks. The second wrapper at `$80:B1DB`
   rewrites the correct trailer immediately before each object's projection and
@@ -354,7 +412,8 @@ for W), and the 5-byte pose trailer.
   redundant writes; both are reset by `sr_corpse_art_install()`.
 - Script `$0152` does not copy the victim's facing direction onto the spawned
   remains, so the spawn wrapper captures it into `s_corpse_dirs[slot/2]`
-  (direction + 1, 0 = unset) and writes the object field too. Coordinate
+  (direction + 1, 0 = unset), writes the object field too, and rolls the
+  face-up/face-down variant into `s_corpse_face_down[slot/2]`. Coordinate
   matching prefers a same-coordinate actor slot whose object kind still equals
   the enemy sprite kind; otherwise a stale same-coordinate slot with default
   direction 0 can be selected.
@@ -377,7 +436,9 @@ For the Massive Orc implementation, the following was verified:
    final `$1054 = $8001`, `$141C = $0001` (decal flag), `$1474 = $0004`.
 2. **Full-size game check**: probe screenshots show the orc corpse in every
    animation step, ending on the clean resting orc. `$80:ABBC` updates every
-   step and all 12 frames are visible before the decal flag is set.
+   step and all 12 frames are visible before the decal flag is set. Both the
+   face-up and face-down graphics render cleanly in both E and W poses (the
+   face-down art is the vertically rolled green-backed variant).
 3. **Palette check**: after setting the custom frame's palette key to `$06`,
    the live CGRAM row selected by the corpse's OAM attribute matches
    `$8D:F28C` (the living Massive Orc palette) and 254/254 opaque pixels in
@@ -385,11 +446,17 @@ For the Massive Orc implementation, the following was verified:
 4. **OAM/trailer check**: left and right cells have matching attributes,
    OAM tile bases match the piece-cell node values, and the VRAM tile blocks
    land at those bases.
-5. **Directional pose check**: forcing each victim direction 0..7 and
-   spawning script `$0090` selects the expected pose:
-   - dirs 0,5,6,7 → E: horizontal cells at raw OAM x=165/181, y=62, no flips;
-   - dirs 1,2,3,4 → W: same cells/x/y, both OAM attrs `0x40` H-flip.
-   No direction produces a vertical body. All poses finish with
+5. **Direction/face check**: forcing each victim direction 0..7 and spawning
+   script `$0090` selects a horizontal E/W pose and a face variant:
+   - dirs 0,5,6,7 → E: horizontal cells at raw OAM x=165/181, y=62; no flips
+     for face-up, H-flip for face-down;
+   - dirs 1,2,3,4 → W: same cells/x/y; both OAM attrs `0x40` H-flip.
+   VRAM contains the face-up block set (blocks 0-15) or the face-down block
+   set (blocks 16-31), never both for the final frame (ignore all-zero filler
+   blocks when searching VRAM). With the probe's fixed seed, dirs 0,1,3,4 roll
+   face-up and dirs 2,5,6,7 roll face-down, exercising E-up, W-up, E-down and
+   W-down; live deaths advance `s_corpse_face_rng` on every spawn so the 50/50
+   roll varies. No direction produces a vertical body. All poses finish with
    `$141C = $0001` and `$1474 = $0004`.
 6. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
@@ -405,6 +472,8 @@ Reusable probe checks:
 - dump object fields `$1054`, `$10AC`, `$120C`, `$141C`, `$1474`, `$3F5C`;
 - dump OAM shadow at WRAM `$3CE4` and inspect tile/attr bytes;
 - search VRAM ($0000..$FFFF) for the expected 64-byte tile block patterns;
+  distinguish face-up (blocks 0-15) from face-down (blocks 16-31), skipping
+  all-zero blocks because they match everywhere;
 - dump CGRAM and compare the selected OBJ palette row to
   `$8D:F1CC + key*32`.
 
@@ -458,4 +527,15 @@ Reusable probe checks:
     contain stale actor slots at the same coordinates with direction 0. Capture
     the victim direction at spawn time (preferring the slot whose object kind
     matches the enemy kind) instead of relying on the corpse's `$11B4` field.
+15. **Encode both halves of a 16x16 cell.** A cell is four 8x8 tiles = two
+    64-byte blocks: rows 0-7 (top) and rows 8-15 (bottom). Encoding only the
+    first 8 rows leaves the trailing bottom blocks empty and produces split,
+    stacked, or yellow-artifact sprites even though the first blocks look
+    valid; assert the tile array is exactly `block_count * 64` bytes.
+16. **Face-down art must flip all 16 rows of each cell, then remap the skin
+    indices.** Flipping only 8 rows or relying on OAM V-flip changes nothing
+    useful: OAM V-flip is already the horizontal-axis flip for W cells and does
+    not replace the full vertical roll used for the face-down variant. Apply
+    the vertical flip plus `8 -> 3`, `9 -> 4` remap to every stage so the
+    face-down animation matches the face-up glitch cycle.
 

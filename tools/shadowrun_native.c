@@ -599,6 +599,26 @@ _Static_assert(SR_CORPSE_COUNT <= 255u,
 static uint8_t s_corpse_variants[SR_CORPSE_SLOTS / 2u];
 /* Stored victim facing direction + 1 for each mapped corpse slot (0 = none). */
 static uint8_t s_corpse_dirs[SR_CORPSE_SLOTS / 2u];
+/* Stored face variant for each mapped corpse slot (0 = face-up, 1 = face-down). */
+static uint8_t s_corpse_face_down[SR_CORPSE_SLOTS / 2u];
+/* Cheap PRNG state for the per-death face-up/face-down roll. */
+static uint32_t s_corpse_face_rng = 0x9E3779B9u;
+
+static bool sr_corpse_roll_face_down(uint16_t slot, uint16_t rawx,
+                                     uint16_t rawy, uint16_t rawz,
+                                     uint16_t dir) {
+    Snes *sn = snesrecomp_get_snes();
+    uint32_t frames = (sn && sn->frames) ? (uint32_t)sn->frames : 0u;
+    uint32_t x = s_corpse_face_rng ^ (frames * 0x9E3779B1u) ^
+                 ((uint32_t)slot << 16) ^ rawx ^ ((uint32_t)rawy << 7) ^
+                 ((uint32_t)rawz << 15) ^
+                 ((uint32_t)((dir + 1u) & 7u) * 0x85EBCA6Bu);
+    x ^= x >> 16; x *= 0x7FEB352Du;
+    x ^= x >> 15; x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    s_corpse_face_rng = x ? x : 0x9E3779B9u;
+    return (x & 1u) != 0u;   /* 50/50 face-up vs face-down */
+}
 /* Pose and animation step currently written into the shared piece-list slot. */
 static int s_corpse_piece_pose = -1;
 static int s_corpse_piece_step = -1;
@@ -1053,13 +1073,18 @@ static void sr_corpse_spawn_wrapper(void) {
                 (variant != 0u && variant <= 255u) ? (uint8_t)variant : 0;
             s_corpse_dirs[slot >> 1] =
                 have_victim_dir ? (uint8_t)((victim_dir & 7u) + 1u) : 0u;
+            s_corpse_face_down[slot >> 1] = 0u;
             /* Script $0152 does not copy the victim's facing direction onto
              * the spawned remains; do it here for directional custom art. */
-            if (have_victim_dir && variant != 0u &&
-                variant <= SR_CORPSE_COUNT &&
+            if (variant != 0u && variant <= SR_CORPSE_COUNT &&
                 s_corpse_defs[variant - 1u].corpse_frame ==
                     SR_CORPSE_MASSIVE_ORC_FRAME) {
-                sr_wram_wr16(w, 0x11B4u + slot, victim_dir & 7u);
+                if (have_victim_dir) {
+                    sr_wram_wr16(w, 0x11B4u + slot, victim_dir & 7u);
+                }
+                s_corpse_face_down[slot >> 1] =
+                    sr_corpse_roll_face_down(slot, rawx, rawy, rawz,
+                                             victim_dir & 7u) ? 1u : 0u;
             }
         }
     }
@@ -1117,25 +1142,29 @@ static void sr_corpse_tick(uint8_t *w) {
         if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND) {
             s_corpse_variants[slot >> 1] = 0;
             s_corpse_dirs[slot >> 1] = 0;
+            s_corpse_face_down[slot >> 1] = 0;
         }
     }
 }
 
-/* Two horizontal lying poses for the Massive Orc corpse.  Vertical poses
- * (straight up/down) looked wrong in the isometric view, so every direction
- * uses one of these horizontal orientations; each pose swaps the cells
- * and/or supplies its own trailer:
- *   0 E: horizontal, head right;  1x2 grid, bounds 22 0E, no flips
- *   1 W: horizontal mirror (swap cells + 0x40 H-flip on each cell) */
+/* Four horizontal lying poses for the Massive Orc corpse: face-up/face-down
+ * x east/west.  Vertical poses (straight up/down) looked wrong in the
+ * isometric view, so every direction uses one of these horizontal
+ * orientations; each pose swaps the cells and/or supplies its own trailer:
+ *   0 E face-up    1 W face-up
+ *   2 E face-down  3 W face-down
+ * W swaps the cells and sets 0x40 H-flip on each cell. */
 typedef struct {
     const uint16_t (*steps)[4];
     bool swap_cells;
     uint8_t trailer[5];
 } SrCorpsePose;
 
-static const SrCorpsePose s_massive_orc_poses[2] = {
-    { s_massive_orc_corpse_steps,  false, { 0x22, 0x0E, 0x12, 0x00, 0x00 } }, /* E */
-    { s_massive_orc_corpse_steps,  true,  { 0x22, 0x0E, 0x12, 0x40, 0x40 } }, /* W */
+static const SrCorpsePose s_massive_orc_poses[4] = {
+    { s_massive_orc_corpse_steps,  false, { 0x22, 0x0E, 0x12, 0x00, 0x00 } }, /* E up */
+    { s_massive_orc_corpse_steps,  true,  { 0x22, 0x0E, 0x12, 0x40, 0x40 } }, /* W up */
+    { s_massive_orc_corpse_fsteps, false, { 0x22, 0x0E, 0x12, 0x00, 0x00 } }, /* E down */
+    { s_massive_orc_corpse_fsteps, true,  { 0x22, 0x0E, 0x12, 0x40, 0x40 } }, /* W down */
 };
 
 /* Facing directions 0..7: 0=SE, 1=S, 2=SW, 3=W, 4=NW, 5=N, 6=NE, 7=E.
@@ -1151,7 +1180,7 @@ static const uint8_t s_massive_orc_dir_pose[8] = {
  * corpses facing different directions render independently. */
 static void sr_corpse_set_piece_pose(int pose, int step) {
     if (pose < 0) pose = 0;
-    if (pose > 1) pose = 1;
+    if (pose > 3) pose = 3;
     if (step < 0) step = 0;
     if (step > 11) step = 11;
     if (pose == s_corpse_piece_pose && step == s_corpse_piece_step) return;
@@ -1196,7 +1225,9 @@ static void sr_corpse_select_art(uint16_t slot) {
     uint16_t dir = sr_wram_rd16(w, 0x11B4u + slot) & 7u;
     if (s_corpse_dirs[slot >> 1] != 0u)
         dir = (uint16_t)((s_corpse_dirs[slot >> 1] - 1u) & 7u);
-    sr_corpse_set_piece_pose(s_massive_orc_dir_pose[dir], step);
+    int pose = s_massive_orc_dir_pose[dir];
+    if (s_corpse_face_down[slot >> 1] != 0u) pose += 2;
+    sr_corpse_set_piece_pose(pose, step);
 }
 
 /* Per-object animation wrapper.  The field loop calls $80:ABBC every frame

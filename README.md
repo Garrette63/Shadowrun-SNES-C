@@ -278,22 +278,28 @@ created `extracted_data/` with its ROM bank files.
   object before projection/OAM build by a `$80:B1DB` wrapper. Every animation
   step shows the orc corpse (four crispness stages per half: clean, light,
   medium and heavy static) stepping through a glitch-settle cycle that ends on
-  the clean resting orc corpse, keeping the stock `1C 0C` timing. Two
-  horizontal laying poses follow the dead actor's facing direction (`$11B4`):
-  dirs 1-4 use the west-facing pose (mirrored cell order plus H-flip) and
-  dirs 5,6,7,0 use the east-facing pose, matching the stock corpse grouping.
-  South/north-facing deaths deliberately stay horizontal; vertical poses were
-  tried and removed because they looked wrong in the isometric view. The
-  custom frame header carries the living Massive Orc enemy's palette key byte
-  `$06` (not the generic corpse key `$38`), so the dynamic OBJ palette lookup
-  loads the enemy's green/pink/brown palette for the corpse. The sixteen
-  64-byte tile blocks for the four left/right cell stages live in zero-filled
-  padding gaps (`$8D:EC80..EF40`, `$8D:D600..D680`, `$8A:8080`), so the old
-  `$94:9D80..$9E40` overwrite is gone and the stock tiles there are left
-  intact. The frame header uses the stock lying-corpse bounds (zero x/y
-  extents and zero z offset) and the piece-list trailer keeps lying-corpse
-  screen bounds, so the corpse sits on the floor and is culled/flagged as a
-  decal exactly like the stock corpse animation.
+  the clean resting orc corpse, keeping the stock `1C 0C` timing. Each death
+  rolls a 50/50 face-up/face-down variant at spawn using a per-spawn PRNG
+  (`s_corpse_face_rng`); the face-down art is the vertical roll of the same
+  cells with bright face/chest skin indices remapped to green back armor
+  (indices `8/9 -> 3/4`), stored in `s_corpse_face_down[slot/2]`. Two
+  horizontal laying directions follow the dead actor's facing direction
+  (`$11B4`), each available face-up or face-down: dirs 1-4 use the
+  west-facing pose (mirrored cell order plus H-flip) and dirs 5,6,7,0 use the
+  east-facing pose, matching the stock corpse grouping. South/north-facing
+  deaths deliberately stay horizontal; vertical poses were tried and removed
+  because they looked wrong in the isometric view. The custom frame header
+  carries the living Massive Orc enemy's palette key byte `$06` (not the
+  generic corpse key `$38`), so the dynamic OBJ palette lookup loads the
+  enemy's green/pink/brown palette for the corpse. The thirty-two 64-byte tile
+  blocks (sixteen face-up stages in `$8D:EC80..EF40`, `$8D:D600..D680`,
+  `$8A:8080`, plus sixteen face-down stages in `$8D:D700`, `$8A:80C0`,
+  `$95:F380/F700`, and unreferenced `$91:B100..B3C0`) avoid the old
+  `$94:9D80..$9E40` overwrite, leaving the stock tiles there intact. The frame
+  header uses the stock lying-corpse bounds (zero x/y extents and zero z
+  offset) and the piece-list trailer keeps lying-corpse screen bounds, so the
+  corpse sits on the floor and is culled/flagged as a decal exactly like the
+  stock corpse animation.
   The stock generic corpse frames 0/2, animated blood-pool frame-1 behaviour
   and `$00A1` damage numbers remain unchanged. The full art/palette/placement
   workflow for adding another enemy's corpse is documented in
