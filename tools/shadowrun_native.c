@@ -429,14 +429,20 @@ extern void gen_80AA3C(void) __attribute__((weak));
  * type: flags, record pointer, stock sprite kind, actor script) identifies
  * actor types.  The table below maps each actor type to a corpse variant and
  * the kind $0099 frame that variant should use: the stock generic corpse
- * frames 0/2 for ordinary enemies, or the custom Massive Orc corpse frame 3
+ * frames 0/2 for ordinary enemies, or the custom Massive Orc corpse frame 1
  * for all stock-sprite kind $000A/$0061 (Massive Orc) actor types.  The art
- * installer adds frame 3 to kind $0099; generic corpses, blood pools and the
- * animated blood pool keep their stock frames 0/2 and 1. */
+ * installer repurposes kind $0099 frame 1 (the animated blood-pool frame) as
+ * the custom animated Massive Orc corpse: its twelve-step stock death
+ * animation plays per direction and settles into the custom Massive Orc
+ * artwork.  The one stock user of frame 1 (actor type $1936 / script $0282)
+ * is redirected to frame 0, whose animation tables are identical, with its
+ * original frame-1 extent/z header values restored on the object. */
 #define SR_CORPSE_SLOTS             0x58u
 #define SR_CORPSE_KIND              0x0099u
+#define SR_CORPSE_BLOOD_POOL_FRAME  1u
 #define SR_CORPSE_GENERIC_FRAME     2u
-#define SR_CORPSE_MASSIVE_ORC_FRAME 3u
+#define SR_CORPSE_MASSIVE_ORC_FRAME SR_CORPSE_BLOOD_POOL_FRAME
+#define SR_BLOOD_POOL_ACTOR_TYPE    0x1936u
 #define SR_GENERIC_CORPSE_SCRIPT    0x0152u
 #define SR_BLOOD_POOL_SCRIPT        0x0090u
 
@@ -1015,26 +1021,45 @@ static void sr_corpse_spawn_wrapper(void) {
 /* Command $D1 sets an object's frame/direction.  Script $0152 requests the
  * generic corpse frame 2 and script $0090 requests frame 0 (directional
  * generic corpse/blood pool); for a Massive Orc corpse slot, redirect either
- * to the custom frame 3. */
+ * to the custom animated frame 1.  The stock animated blood-pool actor
+ * (type $1936) is the only other frame-1 user: point it at the identical
+ * frame 0 tables and restore the frame-1 extent/z values afterwards. */
 static void sr_corpse_frame_wrapper(void) {
     uint8_t *w = bus_get_wram();
     uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
+    bool restore_blood_pool_frame = false;
+    uint16_t blood_pool_slot = 0;
     if (w) {
         uint16_t slot = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
         uint16_t frame = sr_wram_rd16(w, (uint32_t)((dp + 2u) & 0xFFFFu));
-        if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u &&
-            (frame == 0u || frame == SR_CORPSE_GENERIC_FRAME)) {
+        if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
             uint8_t variant = s_corpse_variants[slot >> 1];
             if (variant != 0u && variant <= SR_CORPSE_COUNT) {
                 uint8_t want = s_corpse_defs[variant - 1u].corpse_frame;
                 if (want == SR_CORPSE_MASSIVE_ORC_FRAME &&
+                    (frame == 0u || frame == SR_CORPSE_GENERIC_FRAME) &&
                     want != (uint8_t)frame) {
                     sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu), want);
                 }
+            } else if (frame == SR_CORPSE_BLOOD_POOL_FRAME &&
+                       sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot) ==
+                           SR_BLOOD_POOL_ACTOR_TYPE) {
+                sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu), 0u);
+                blood_pool_slot = slot;
+                restore_blood_pool_frame = true;
             }
         }
     }
     if (gen_80D12C) gen_80D12C();
+    if (w && restore_blood_pool_frame) {
+        /* Original kind $0099 frame-1 header bytes 3..7: FC 05 F8 08 04. */
+        const uint32_t slot = blood_pool_slot;
+        sr_wram_wr16(w, 0x421Cu + slot, 0xFFFCu);
+        sr_wram_wr16(w, 0x4274u + slot, 0x0005u);
+        sr_wram_wr16(w, 0x42CCu + slot, 0xFFF8u);
+        sr_wram_wr16(w, 0x4324u + slot, 0x0008u);
+        sr_wram_wr16(w, 0x437Cu + slot, 0x0004u);
+    }
 }
 
 /* Drop variant bookkeeping when a custom corpse slot is reused/removed. */
@@ -1140,10 +1165,10 @@ static void sr_spell_target_wrapper(void) {
 }
 
 /* Install the Massive Orc corpse artwork into the loaded ROM image only.
- * This adds a fourth frame to kind $0099 (relocating its descriptor to an
- * unused kind slot) plus four unreferenced tile blocks; the stock generic
- * corpse frame 2, blood-pool frames 0/1, and the $00A1 damage-number object
- * remain untouched. */
+ * This replaces kind $0099 frame 1's 208-byte animated record with our custom
+ * Massive Orc frame (stock death animation per direction + custom final piece
+ * list) plus four unreferenced tile blocks; the stock frames 0 and 2 and the
+ * $00A1 damage-number object remain untouched. */
 static void sr_corpse_art_install(void) {
     Snes *sn = snesrecomp_get_snes();
     if (!sn || !sn->cart || !sn->cart->rom) return;
@@ -1154,12 +1179,6 @@ static void sr_corpse_art_install(void) {
         if ((uint32_t)(dst) + (uint32_t)(len) <= size)                       \
             memcpy(rom + (dst), (src), (len));                                \
     } while (0)
-    SR_ROM_PATCH(SR_CORPSE_ART_DESC_OFFSET,
-                 s_massive_orc_corpse_descriptor,
-                 sizeof(s_massive_orc_corpse_descriptor));
-    SR_ROM_PATCH(SR_CORPSE_ART_DESC_TABLE_OFFSET,
-                 s_massive_orc_corpse_desc_entry,
-                 sizeof(s_massive_orc_corpse_desc_entry));
     SR_ROM_PATCH(SR_CORPSE_ART_FRAME_OFFSET,
                  s_massive_orc_corpse_frame, sizeof(s_massive_orc_corpse_frame));
     SR_ROM_PATCH(SR_CORPSE_ART_PIECES_OFFSET,

@@ -260,8 +260,11 @@ created `extracted_data/` with its ROM bank files.
   definition table at `$8D:B031` and maps them in `s_corpse_defs[]` in
   `tools/shadowrun_native.c`. It wraps object spawn (`$80:A7C2`) and image-set
   (`$80:D12C`) commands to record the spawned corpse slot's variant and select
-  its frame: stock generic frames 0/2 for ordinary enemies, custom frame 3 for
-  all stock-sprite kind `$000A`/`$0061` (Massive Orc) actor types. Variants are
+  its frame: stock generic frames 0/2 for ordinary enemies, custom frame 1 for
+  all stock-sprite kind `$000A`/`$0061` (Massive Orc) actor types. The stock
+  blood-pool actor (type `$1936`) is the only other frame-1 user; the wrapper
+  redirects it to frame 0 (whose animation tables are identical) and restores
+  the frame-1 extent/z values on the object. Variants are
   exposed through `sr_corpse_variant_for_slot` /
   `sr_corpse_variant_for_actor_type`.
 
@@ -269,13 +272,17 @@ created `extracted_data/` with its ROM bank files.
   from the real Massive Orc enemy sprite (pink skin, green armor/bracers and
   brown boots, laid on its side and slightly thickened) lives in
   `tools/shadowrun_corpse_art.h`. `sr_corpse_art_install()` patches only the
-  loaded in-memory ROM copy (never the ROM file on disk): it relocates the
-  kind `$0099` frame descriptor to an unused `$8C:90E4` slot with a fourth
-  frame pointer, writes the new frame header at `$8C:90EC`, writes the piece
-  list into an old unused `$9B:9BC0` slot, and fills four 64-byte tile blocks
-  at `$94:9D80..$9E40` that no live sprite piece list references. The stock
-  generic corpse frames 0/2, animated blood-pool frame 1 and `$00A1` damage
-  numbers remain unchanged.
+  loaded in-memory ROM copy (never the ROM file on disk): it replaces the
+  208-byte kind `$0099` frame 1 record at `$8C:CAA4` with the twelve-step stock
+  death-remains animation sequence per facing direction, substituting the
+  custom Massive Orc piece list as the final resting step; writes the piece
+  list into an old unused `$9B:9BC0` slot; and fills four 64-byte tile blocks
+  at `$94:9D80..$9E40` that no live sprite piece list references. The frame
+  header uses the stock lying-corpse bounds (zero x/y extents and zero z
+  offset) and the piece-list trailer keeps lying-corpse screen bounds, so the
+  corpse sits on the floor and is culled/flagged as a decal exactly like the
+  stock corpse animation. The stock generic corpse frames 0/2, animated
+  blood-pool frame-1 behaviour and `$00A1` damage numbers remain unchanged.
 
   **Shaders** are available from **Options → Shader** (persisted as
   `shader=<file>` / `shader=none` in `smk_config.ini`). The drop-down lists GLSL

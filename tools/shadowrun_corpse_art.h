@@ -2,22 +2,32 @@
  *
  * Object kind $0099 is the stock "death remains" kind.  Its frame 0 is the
  * directional death remains used by script $0090 (face 0 is the small blood
- * pool; faces 1-7 are the generic lying corpse), frame 1 is the animated
- * blood-pool variant used by actor type $1936 / script $0282, and frame 2 is
- * the generic lying human corpse used by script $0152.  This header adds a
- * fourth frame (frame 3) holding a 32x32 lying Massive Orc corpse derived from
- * the real Massive Orc enemy sprite (object kinds $000A/$0061).  The stock
- * frames 0, 1 and 2 stay completely untouched for every other actor type.
+ * pool; faces 1-7 are the generic lying corpse) with a twelve-step animation;
+ * frame 1 holds the same animated tables with slightly different bounds for
+ * the animated blood-pool actor (actor type $1936 / script $0282); frame 2 is
+ * the static generic lying human corpse used by script $0152.
+ *
+ * This header repurposes frame 1's 208-byte frame record for a custom Massive
+ * Orc corpse derived from the real Massive Orc enemy sprite (object kinds
+ * $000A/$0061).  The replacement frame keeps the stock twelve-step animation
+ * sequence for every facing direction and substitutes our custom Massive Orc
+ * piece list as the final (resting) step, so the stock death-remains animation
+ * plays out and settles into the Massive Orc corpse.  The frame header uses
+ * the stock lying-corpse bounds (no x/y extent offsets and no z offset) so the
+ * corpse sits flush on the floor and stays out of the cursor target box.
+ *
+ * The blood-pool actor (type $1936) is redirected at runtime to frame 0 (whose
+ * animation tables are otherwise identical to frame 1) and its original frame
+ * 1 extent/z values are restored in the object state.  Stock frames 0 and 2
+ * remain untouched, so generic corpses, regular blood pools and damage
+ * numbers behave exactly as before.
  *
  * The runtime installer rewrites only unreferenced data in the loaded ROM
  * copy (never the ROM file on disk):
- *   - $8C:90E4: a new four-entry kind $0099 frame descriptor (frames 0/1/2
- *     keep their stock headers, frame 3 points at our new frame header);
- *   - $8C:EEBC: the kind $0099 descriptor-table entry, redirected to $90E4;
- *   - $8C:90EC: our frame header (all eight facing pointers point to the new
- *     piece list);
+ *   - $8C:CAA4: kind $0099 frame 1 record replaced by our 208-byte animated
+ *     frame (stock animation sequences per face + custom final piece list);
  *   - $9B:9BC0: an old unused piece-list slot, overwritten with the 24-byte
- *     piece list;
+ *     custom piece list;
  *   - $94:9D80, $94:9DC0, $94:9E00, $94:9E40: four 64-byte tile blocks not
  *     referenced by any live sprite piece list, holding the four non-empty
  *     16x8 strips of the sprite (the other four strip words use the stock
@@ -30,33 +40,34 @@
 #define SHADOWRUN_CORPSE_ART_H
 #include <stdint.h>
 
-#define SR_CORPSE_ART_DESC_OFFSET        0x610E4u /* $8C:90E4 (new kind $0099 descriptor) */
-#define SR_CORPSE_ART_DESC_TABLE_OFFSET  0x66EBCu /* $8C:EEBC (kind $0099 descriptor entry) */
-#define SR_CORPSE_ART_FRAME_OFFSET       0x610ECu /* $8C:90EC (kind $0099 frame 3 header) */
+#define SR_CORPSE_ART_FRAME_OFFSET       0x64AA4u /* $8C:CAA4 (kind $0099 frame 1) */
 #define SR_CORPSE_ART_PIECES_OFFSET      0xD9BC0u /* $9B:9BC0 */
 #define SR_CORPSE_ART_TILE0_OFFSET       0xA1D80u /* $94:9D80 */
 #define SR_CORPSE_ART_TILE1_OFFSET       0xA1DC0u /* $94:9DC0 */
 #define SR_CORPSE_ART_TILE4_OFFSET       0xA1E00u /* $94:9E00 */
 #define SR_CORPSE_ART_TILE5_OFFSET       0xA1E40u /* $94:9E40 */
 
-/* Kind $0099 frame descriptor: stock frames 0/1/2 plus our frame 3. */
-static const uint8_t s_massive_orc_corpse_descriptor[8] = {
-    0xD4, 0xC9, /* frame 0: stock blood pool ($8C:C9D4) */
-    0xA4, 0xCA, /* frame 1: stock animated blood pool ($8C:CAA4) */
-    0x74, 0xCB, /* frame 2: stock generic corpse ($8C:CB74) */
-    0xEC, 0x90, /* frame 3: custom Massive Orc corpse ($8C:90EC) */
-};
-
-/* New kind $0099 descriptor-table entry ($8C:90E4). */
-static const uint8_t s_massive_orc_corpse_desc_entry[2] = {
-    0xE4, 0x90,
-};
-
-static const uint8_t s_massive_orc_corpse_frame[32] = {
-    0x00, 0x01, 0x06, 0x00, 0x06, 0x00, 0x06, 0x1D,
-    0x08, 0x0A, 0x0C, 0x0E, 0x10, 0x12, 0x14, 0x16,
-    0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B,
-    0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B, 0xC0, 0x1B,
+/* Kind $0099 frame 1 replacement (208 bytes):
+ *   header  : 1C 0C 38 00 00 00 00 00
+ *             (stock animation speed/steps, lying-corpse bounds and z = 0)
+ *   offsets : stock eight-face offsets 08 20 38 50 68 80 98 B0
+ *   words   : twelve steps per face; the first eleven are the stock
+ *             death-remains pieces and the twelfth is our custom piece list
+ *             word $1BC0 ($9B:9BC0). */
+static const uint8_t s_massive_orc_corpse_frame[208] = {
+    0x1C, 0x0C, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x20, 0x38, 0x50, 0x68, 0x80, 0x98, 0xB0,
+    0x98, 0xB3, 0xA1, 0xB3, 0xB9, 0xB3, 0xC7, 0xB3, 0xDF, 0xB3, 0xED, 0xB3, 0xFB, 0xB3, 0x09, 0xB4,
+    0x17, 0xB4, 0x25, 0xB4, 0x33, 0xB4, 0xC0, 0x1B, 0x98, 0xB3, 0xA1, 0xB3, 0x4F, 0xB4, 0x5D, 0xB4,
+    0x75, 0xB4, 0x83, 0xB4, 0x91, 0xB4, 0x9F, 0xB4, 0xAD, 0xB4, 0xBB, 0xB4, 0xC9, 0xB4, 0xC0, 0x1B,
+    0x98, 0xB3, 0xA1, 0xB3, 0x4F, 0xB4, 0x5D, 0xB4, 0x75, 0xB4, 0x83, 0xB4, 0x91, 0xB4, 0x9F, 0xB4,
+    0xAD, 0xB4, 0xBB, 0xB4, 0xC9, 0xB4, 0xC0, 0x1B, 0x98, 0xB3, 0xA1, 0xB3, 0x4F, 0xB4, 0x5D, 0xB4,
+    0x75, 0xB4, 0x83, 0xB4, 0x91, 0xB4, 0x9F, 0xB4, 0xAD, 0xB4, 0xBB, 0xB4, 0xC9, 0xB4, 0xC0, 0x1B,
+    0x98, 0xB3, 0xA1, 0xB3, 0x4F, 0xB4, 0x5D, 0xB4, 0x75, 0xB4, 0x83, 0xB4, 0x91, 0xB4, 0x9F, 0xB4,
+    0xAD, 0xB4, 0xBB, 0xB4, 0xC9, 0xB4, 0xC0, 0x1B, 0x98, 0xB3, 0xA1, 0xB3, 0xB9, 0xB3, 0xC7, 0xB3,
+    0xDF, 0xB3, 0xED, 0xB3, 0xFB, 0xB3, 0x09, 0xB4, 0x17, 0xB4, 0x25, 0xB4, 0x33, 0xB4, 0xC0, 0x1B,
+    0x98, 0xB3, 0xA1, 0xB3, 0xB9, 0xB3, 0xC7, 0xB3, 0xDF, 0xB3, 0xED, 0xB3, 0xFB, 0xB3, 0x09, 0xB4,
+    0x17, 0xB4, 0x25, 0xB4, 0x33, 0xB4, 0xC0, 0x1B, 0x98, 0xB3, 0xA1, 0xB3, 0xB9, 0xB3, 0xC7, 0xB3,
+    0xDF, 0xB3, 0xED, 0xB3, 0xFB, 0xB3, 0x09, 0xB4, 0x17, 0xB4, 0x25, 0xB4, 0x33, 0xB4, 0xC0, 0x1B,
 };
 
 static const uint8_t s_massive_orc_corpse_pieces[24] = {
@@ -69,7 +80,11 @@ static const uint8_t s_massive_orc_corpse_pieces[24] = {
     0x46, 0x9E, /* strip 5: $94:9E40 (word $9E46) */
     0x00, 0x80, /* strip 6: blank $8E:8000 */
     0x00, 0x80, /* strip 7: blank $8E:8000 */
-    0x18, 0x3E, 0x22, 0x00, 0x00, 0x00, 0x00,
+    /* Trailer: lying-corpse screen bounds (width $22, height $0E) and the
+     * 2x2 piece grid ($22) matching the four 16x16 cells above; the standing
+     * enemy's $18/$3E height made the cull check treat the corpse as
+     * off-screen. */
+    0x22, 0x0E, 0x22, 0x00, 0x00, 0x00, 0x00,
 };
 
 static const uint8_t s_massive_orc_corpse_tiles[512] = {
