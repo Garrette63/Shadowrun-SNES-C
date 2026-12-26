@@ -416,25 +416,26 @@ extern void gen_80AA3C(void) __attribute__((weak));
 /* Per-actor-type corpse variants.
  *
  * Enemy deaths that leave a body do not use the $00A1 damage-number object.
- * Script $02D1 (used by Massive Orc combat types $0930/$0953 and some other
- * enemies) spawns object kind $0099 with script $0152 at the victim's
- * position; script $0152 shows kind $0099 frame 2 (the stock generic lying
- * human corpse) and calls command $5B to leave it as a static map decal.
- * Other deaths use script $0090 / kind $0099 frame 0 for the small blood
- * pool.
+ * Script $02D1 (used by Massive Orc combat types and some other enemies)
+ * spawns object kind $0099 with script $0152 at the victim's position;
+ * script $0152 shows kind $0099 frame 2 (the stock generic lying human
+ * corpse) and calls command $5B to leave it as a static map decal.  Other
+ * deaths use script $0090 / kind $0099 frame 0 for the small blood pool;
+ * actor type $1936 / script $0282 uses kind $0099 frame 1 for the animated
+ * blood pool.
  *
  * The actor definition table at $8D:B031 (7-byte entries at $8D:B031 + actor
  * type: flags, record pointer, stock sprite kind, actor script) identifies
  * actor types.  The table below maps each actor type to a corpse variant and
  * the kind $0099 frame that variant should use: the stock generic corpse
- * frame 2 for human enemies, or the custom Massive Orc corpse frame 1 for all
- * stock-sprite kind $000A (Massive Orc) actor types.  The art installer puts
- * the custom sprite into the otherwise unused frame 1 record; generic
- * corpses and blood pools keep their stock frames 2 and 0. */
+ * frame 2 for ordinary enemies, or the custom Massive Orc corpse frame 3 for
+ * all stock-sprite kind $0061 (Massive Orc) actor types.  The art installer
+ * adds frame 3 to kind $0099; generic corpses, blood pools and the animated
+ * blood pool keep their stock frames 2, 0 and 1. */
 #define SR_CORPSE_SLOTS             0x58u
 #define SR_CORPSE_KIND              0x0099u
 #define SR_CORPSE_GENERIC_FRAME     2u
-#define SR_CORPSE_MASSIVE_ORC_FRAME 1u
+#define SR_CORPSE_MASSIVE_ORC_FRAME 3u
 #define SR_GENERIC_CORPSE_SCRIPT    0x0152u
 
 typedef struct {
@@ -475,10 +476,30 @@ static const SrCorpseDef s_corpse_defs[] = {
     { 0x0206u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $17E */
     { 0x020Du, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1AA */
     { 0x021Bu, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1D8 */
-    /* humanoid sprite kind $0061 (3 actor types) */
-    { 0x1332u, 0x0061u, SR_CORPSE_GENERIC_FRAME },  /* script $253 */
-    { 0x134Eu, 0x0061u, SR_CORPSE_GENERIC_FRAME },  /* script $263 */
-    { 0x1355u, 0x0061u, SR_CORPSE_GENERIC_FRAME },  /* script $25B */
+    /* Massive Orc sprite kind $0061 (23 actor types) */
+    { 0x1308u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
+    { 0x130Fu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D6 */
+    { 0x1316u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2F9 */
+    { 0x131Du, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
+    { 0x1324u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $04E */
+    { 0x132Bu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $12E */
+    { 0x1332u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $253 */
+    { 0x1339u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $144 */
+    { 0x1340u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $1DB */
+    { 0x1347u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $04E */
+    { 0x134Eu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $263 */
+    { 0x1355u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $25B */
+    { 0x135Cu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $318 */
+    { 0x1363u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x136Au, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $35A */
+    { 0x1371u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $323 */
+    { 0x1378u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $34C */
+    { 0x137Fu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0A3 */
+    { 0x1386u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0A6 */
+    { 0x138Du, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    { 0x1394u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $23A */
+    { 0x139Bu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $32C */
+    { 0x48B5u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $E800 */
     /* humanoid sprite kind $0064 (1 actor types) */
     { 0x064Au, 0x0064u, SR_CORPSE_GENERIC_FRAME },  /* script $072 */
     /* humanoid sprite kind $0066 (2 actor types) */
@@ -530,32 +551,32 @@ static const SrCorpseDef s_corpse_defs[] = {
     { 0x0CC5u, 0x0107u, SR_CORPSE_GENERIC_FRAME },  /* script $025 */
     /* humanoid sprite kind $010D (1 actor types) */
     { 0x15A8u, 0x010Du, SR_CORPSE_GENERIC_FRAME },  /* script $004 */
-    /* Massive Orc sprite kind $000A (25 actor types) */
-    { 0x08D5u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $355 */
-    { 0x08DCu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
-    { 0x08E3u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $33E */
-    { 0x08EAu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0A6 */
-    { 0x08F1u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $129 */
-    { 0x08F8u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0B1 */
-    { 0x08FFu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $334 */
-    { 0x0906u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
-    { 0x090Du, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
-    { 0x0914u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $326 */
-    { 0x091Bu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0B1 */
-    { 0x0922u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
-    { 0x0929u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $339 */
-    { 0x0930u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
-    { 0x0937u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
-    { 0x093Eu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
-    { 0x0945u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
-    { 0x094Cu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
-    { 0x0953u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
-    { 0x095Au, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $0E0 */
-    { 0x0961u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $31D */
-    { 0x0968u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $359 */
-    { 0x096Fu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $228 */
-    { 0x0976u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
-    { 0x097Du, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
+    /* Orc sprite kind $000A (25 actor types) */
+    { 0x08D5u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $355 */
+    { 0x08DCu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
+    { 0x08E3u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $33E */
+    { 0x08EAu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0A6 */
+    { 0x08F1u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $129 */
+    { 0x08F8u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0B1 */
+    { 0x08FFu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $334 */
+    { 0x0906u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
+    { 0x090Du, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
+    { 0x0914u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $326 */
+    { 0x091Bu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0B1 */
+    { 0x0922u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
+    { 0x0929u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $339 */
+    { 0x0930u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2D1 */
+    { 0x0937u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
+    { 0x093Eu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
+    { 0x0945u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
+    { 0x094Cu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
+    { 0x0953u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2D1 */
+    { 0x095Au, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $0E0 */
+    { 0x0961u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $31D */
+    { 0x0968u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $359 */
+    { 0x096Fu, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $228 */
+    { 0x0976u, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
+    { 0x097Du, 0x000Au, SR_CORPSE_GENERIC_FRAME },  /* script $2CE */
 };
 
 #define SR_CORPSE_COUNT (sizeof(s_corpse_defs) / sizeof(s_corpse_defs[0]))
@@ -979,7 +1000,7 @@ static void sr_corpse_spawn_wrapper(void) {
 
 /* Command $D1 sets an object's frame/direction.  Script $0152 requests the
  * generic corpse frame 2; for a Massive Orc corpse slot, redirect it to the
- * custom frame 1. */
+ * custom frame 3. */
 static void sr_corpse_frame_wrapper(void) {
     uint8_t *w = bus_get_wram();
     uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
@@ -1103,9 +1124,10 @@ static void sr_spell_target_wrapper(void) {
 }
 
 /* Install the Massive Orc corpse artwork into the loaded ROM image only.
- * This changes the unused kind $0099 frame 1 record plus four unreferenced
- * tile blocks; the stock generic corpse frame 2, blood-pool frame 0, and the
- * $00A1 damage-number object remain untouched. */
+ * This adds a fourth frame to kind $0099 (relocating its descriptor to an
+ * unused kind slot) plus four unreferenced tile blocks; the stock generic
+ * corpse frame 2, blood-pool frames 0/1, and the $00A1 damage-number object
+ * remain untouched. */
 static void sr_corpse_art_install(void) {
     Snes *sn = snesrecomp_get_snes();
     if (!sn || !sn->cart || !sn->cart->rom) return;
@@ -1116,6 +1138,12 @@ static void sr_corpse_art_install(void) {
         if ((uint32_t)(dst) + (uint32_t)(len) <= size)                       \
             memcpy(rom + (dst), (src), (len));                                \
     } while (0)
+    SR_ROM_PATCH(SR_CORPSE_ART_DESC_OFFSET,
+                 s_massive_orc_corpse_descriptor,
+                 sizeof(s_massive_orc_corpse_descriptor));
+    SR_ROM_PATCH(SR_CORPSE_ART_DESC_TABLE_OFFSET,
+                 s_massive_orc_corpse_desc_entry,
+                 sizeof(s_massive_orc_corpse_desc_entry));
     SR_ROM_PATCH(SR_CORPSE_ART_FRAME_OFFSET,
                  s_massive_orc_corpse_frame, sizeof(s_massive_orc_corpse_frame));
     SR_ROM_PATCH(SR_CORPSE_ART_PIECES_OFFSET,

@@ -1,17 +1,20 @@
 /* Custom Massive Orc corpse artwork.
  *
  * Object kind $0099 is the stock "death remains" kind.  Its frame 0 is the
- * small blood pool used by script $0090, frame 2 is the generic lying human
- * corpse used by script $0152, and frame 1 is unused.  This header puts a
- * 32x32 lying Massive Orc corpse (derived from the real Massive Orc enemy
- * sprite, object kind $000A) into the unused frame 1 record.  The game's
- * generic corpse (frame 2) is left completely untouched for every other
- * actor type.
+ * small blood pool used by script $0090, frame 1 is the animated blood-pool
+ * variant used by actor type $1936 / script $0282, and frame 2 is the generic
+ * lying human corpse used by script $0152.  This header adds a fourth frame
+ * (frame 3) holding a 32x32 lying Massive Orc corpse derived from the real
+ * Massive Orc enemy sprite (object kind $0061).  The stock frames 0, 1 and 2
+ * stay completely untouched for every other actor type.
  *
  * The runtime installer rewrites only unreferenced data in the loaded ROM
  * copy (never the ROM file on disk):
- *   - $8C:CAA4: the old, unused frame 1 header, replaced by our frame header
- *     (all eight facing pointers point to the new piece list);
+ *   - $8C:90E4: a new four-entry kind $0099 frame descriptor (frames 0/1/2
+ *     keep their stock headers, frame 3 points at our new frame header);
+ *   - $8C:EEBC: the kind $0099 descriptor-table entry, redirected to $90E4;
+ *   - $8C:90EC: our frame header (all eight facing pointers point to the new
+ *     piece list);
  *   - $9B:9BC0: an old unused piece-list slot, overwritten with the 24-byte
  *     piece list;
  *   - $94:9D80, $94:9DC0, $94:9E00, $94:9E40: four 64-byte tile blocks not
@@ -26,12 +29,27 @@
 #define SHADOWRUN_CORPSE_ART_H
 #include <stdint.h>
 
-#define SR_CORPSE_ART_FRAME_OFFSET   0x64AA4u /* $8C:CAA4 (kind $0099 frame 1) */
-#define SR_CORPSE_ART_PIECES_OFFSET  0xD9BC0u /* $9B:9BC0 */
-#define SR_CORPSE_ART_TILE0_OFFSET   0xA1D80u /* $94:9D80 */
-#define SR_CORPSE_ART_TILE1_OFFSET   0xA1DC0u /* $94:9DC0 */
-#define SR_CORPSE_ART_TILE4_OFFSET   0xA1E00u /* $94:9E00 */
-#define SR_CORPSE_ART_TILE5_OFFSET   0xA1E40u /* $94:9E40 */
+#define SR_CORPSE_ART_DESC_OFFSET        0x610E4u /* $8C:90E4 (new kind $0099 descriptor) */
+#define SR_CORPSE_ART_DESC_TABLE_OFFSET  0x66EBCu /* $8C:EEBC (kind $0099 descriptor entry) */
+#define SR_CORPSE_ART_FRAME_OFFSET       0x610ECu /* $8C:90EC (kind $0099 frame 3 header) */
+#define SR_CORPSE_ART_PIECES_OFFSET      0xD9BC0u /* $9B:9BC0 */
+#define SR_CORPSE_ART_TILE0_OFFSET       0xA1D80u /* $94:9D80 */
+#define SR_CORPSE_ART_TILE1_OFFSET       0xA1DC0u /* $94:9DC0 */
+#define SR_CORPSE_ART_TILE4_OFFSET       0xA1E00u /* $94:9E00 */
+#define SR_CORPSE_ART_TILE5_OFFSET       0xA1E40u /* $94:9E40 */
+
+/* Kind $0099 frame descriptor: stock frames 0/1/2 plus our frame 3. */
+static const uint8_t s_massive_orc_corpse_descriptor[8] = {
+    0xD4, 0xC9, /* frame 0: stock blood pool ($8C:C9D4) */
+    0xA4, 0xCA, /* frame 1: stock animated blood pool ($8C:CAA4) */
+    0x74, 0xCB, /* frame 2: stock generic corpse ($8C:CB74) */
+    0xEC, 0x90, /* frame 3: custom Massive Orc corpse ($8C:90EC) */
+};
+
+/* New kind $0099 descriptor-table entry ($8C:90E4). */
+static const uint8_t s_massive_orc_corpse_desc_entry[2] = {
+    0xE4, 0x90,
+};
 
 static const uint8_t s_massive_orc_corpse_frame[32] = {
     0x00, 0x01, 0x06, 0x00, 0x06, 0x00, 0x06, 0x1D,
