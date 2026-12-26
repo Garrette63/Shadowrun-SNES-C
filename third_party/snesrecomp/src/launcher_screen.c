@@ -57,7 +57,8 @@ typedef enum LauncherPage {
 } LauncherPage;
 
 typedef enum MainAction {
-    MA_START = 0,
+    MA_CONTINUE = 0,
+    MA_START,
     MA_SAVE,
     MA_LOAD,
     MA_EXTRACT,
@@ -447,7 +448,8 @@ static void add_hit(Launcher *L, int x, int y, int w, int h,
 }
 
 static int main_item_count(const Launcher *L) {
-    return L->resume_mode ? 8 : 7;
+    (void)L;
+    return 8; /* startup and pause menus both show 8 entries */
 }
 
 static MainAction main_action_at(const Launcher *L, int i) {
@@ -456,8 +458,8 @@ static MainAction main_action_at(const Launcher *L, int i) {
         MA_CONTROLS, MA_ABOUT, MA_QUIT
     };
     static const MainAction start[] = {
-        MA_START, MA_LOAD, MA_EXTRACT, MA_OPTIONS, MA_CONTROLS,
-        MA_ABOUT, MA_QUIT
+        MA_CONTINUE, MA_START, MA_LOAD, MA_EXTRACT, MA_OPTIONS,
+        MA_CONTROLS, MA_ABOUT, MA_QUIT
     };
     return L->resume_mode ? resume[i] : start[i];
 }
@@ -472,14 +474,25 @@ static bool main_item_disabled(const Launcher *L, int i) {
     if (action == MA_START && !L->resume_mode &&
         !snesrecomp_extracted_data_available())
         return true;
+    /* Continue is a startup-only entry that loads the most recent save. */
+    if (action == MA_CONTINUE && !L->resume_mode) {
+        if (!snesrecomp_extracted_data_available()) return true;
+        if (snesrecomp_savestate_most_recent() < 0) return true;
+    }
     return false;
 }
 
 static const char *main_disabled_notice(const Launcher *L, int i) {
-    if (L->resume_mode && main_action_at(L, i) == MA_EXTRACT)
+    MainAction action = main_action_at(L, i);
+    if (L->resume_mode && action == MA_EXTRACT)
         return "EXTRACT ROM IS ONLY AVAILABLE AT STARTUP";
-    if (!L->resume_mode && main_action_at(L, i) == MA_START)
+    if (!L->resume_mode && action == MA_START)
         return "EXTRACT ROM DATA TO ENABLE START GAME";
+    if (!L->resume_mode && action == MA_CONTINUE) {
+        if (!snesrecomp_extracted_data_available())
+            return "EXTRACT ROM DATA TO ENABLE CONTINUE";
+        return "NO SAVES TO CONTINUE";
+    }
     return "UNAVAILABLE";
 }
 
@@ -489,7 +502,7 @@ static const char *main_label_at(const Launcher *L, int i) {
         "OPTIONS", "CONTROLS", "ABOUT", "QUIT"
     };
     static const char *start[] = {
-        "START GAME", "LOAD GAME", "EXTRACT ROM", "OPTIONS",
+        "CONTINUE", "START GAME", "LOAD GAME", "EXTRACT ROM", "OPTIONS",
         "CONTROLS", "ABOUT", "QUIT"
     };
     return L->resume_mode ? resume[i] : start[i];
@@ -1558,6 +1571,21 @@ static void back_to_main(Launcher *L) {
     L->notice[0] = '\0';
 }
 
+static void continue_game(Launcher *L) {
+    int slot = snesrecomp_savestate_most_recent();
+    if (slot < 0) {
+        snprintf(L->notice, sizeof(L->notice), "NO SAVES TO CONTINUE");
+        return;
+    }
+    if (L->slot_ops && L->slot_ops->load &&
+        L->slot_ops->load(L->slot_ops->user, slot)) {
+        L->start = true;
+        L->done = true;
+    } else {
+        snprintf(L->notice, sizeof(L->notice), "CONTINUE FAILED");
+    }
+}
+
 static void activate(Launcher *L) {
     if (L->page == LP_MAIN) {
         if (main_item_disabled(L, L->main_sel)) {
@@ -1566,6 +1594,7 @@ static void activate(Launcher *L) {
             return;
         }
         switch (main_action_at(L, L->main_sel)) {
+            case MA_CONTINUE: continue_game(L); break;
             case MA_START: L->start = true; L->done = true; break;
             case MA_SAVE: open_slot_page(L, LP_SAVE); break;
             case MA_LOAD: open_slot_page(L, LP_LOAD); break;
@@ -2387,8 +2416,17 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
         L.display_mode = SNES_DISPLAY_BORDERLESS;
     L.page = LP_MAIN;
     L.main_sel = 0;
-    if (!L.resume_mode && !snesrecomp_extracted_data_available())
-        L.main_sel = main_index_for_action(&L, MA_EXTRACT);
+    if (!L.resume_mode) {
+        /* Select the first enabled startup entry: CONTINUE when a save and
+         * ROM data are available, otherwise START GAME or EXTRACT ROM. */
+        int n = main_item_count(&L);
+        for (int i = 0; i < n; i++) {
+            if (!main_item_disabled(&L, i)) {
+                L.main_sel = i;
+                break;
+            }
+        }
+    }
     L.opt_sel = 0;
     L.pad_prev[0] = L.pad_prev[1] = L.pad_prev[2] = L.pad_prev[3] = 0;
     open_pads(&L);

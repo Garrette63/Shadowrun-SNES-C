@@ -78,6 +78,12 @@ created `extracted_data/` with its ROM bank files.
   are managed only by F5 and cannot be manually overwritten from Save Game; the
   Save Game selector starts on `SLOT 01`, while Load Game can load any quick
   slot.
+  The startup launcher's top entry, **Continue**, loads the most recently
+  written save slot (free slot or quick slot, whichever was saved last) when
+  activated, and is the default selection when a save exists. Continue appears
+  only on the initial launcher and not in the in-game pause menu (which keeps
+  **RESUME GAME** at the top); it is disabled until a save exists and extracted
+  ROM data is available.
   The launcher uses the artwork in `enhanced/Launcher Logo.png` as its main
   header and streams `enhanced/Launcher Theme` as looping startup-launcher music;
   it stops when the game starts and does not play in the in-game pause menu.
@@ -87,7 +93,7 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.23`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.25`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
@@ -191,6 +197,57 @@ created `extracted_data/` with its ROM bank files.
   companions/runners there can be clicked for their context menus. Wide View is
   on by default; when disabled, output and verification hashes remain the
   original 512×478 native mode.
+
+  **Recruited-runner HUD**: while hired shadowrunners are in Jake's party, a
+  live overlay shows up to five runners in a compact column at the top-right of
+  the game picture, starting directly beneath the player's health bar and
+  stacking additional runners below the first. In Wide View the native field
+  health bar, the player mana bar and the runner column are pulled into a
+  compact top-right placement (5 logical pixels from the top and right edges of
+  the 352×224 viewport); with Wide View off they align to the native 256×224
+  picture's health bar and right edge. Each slot uses the same black box and
+  one-logical-pixel grey outline as the player's health bar, and shows the
+  runner's square portrait (14.4 logical px, 20% smaller than the earlier HUD
+  pass; decoded from the ROM's per-character 64×64 4bpp portrait graphics and
+  15-colour palettes, the same art the game's status screen uses), a red health
+  bar (current health from the character record over the maximum from the
+  character's stat block), a blue mana bar (current mana from the game's
+  per-character mana pool over Magic × 10, matching the status screen), and a
+  white depleting stay bar (`$7E:2DF8` per spawn slot; its initial value is the
+  runner's script-supplied base `B` plus `floor(B / 8) × Leadership`, where
+  Leadership is the Skill Software byte at `$7E:3C05`; command `0x78` at
+  `$80:A173` computes it and command `0xBF` at `$80:855E` decrements it when a
+  scripted time block completes — it is an event-driven counter, not a
+  per-second clock, so idle/free-roam play does not change it).
+  Nothing is drawn when no runners are active. The entire overlay (runner
+  panels and player mana bar) also hides whenever the game's own health bar is
+  hidden — dialogue windows, menus and screen transitions. It follows the HUD
+  routine's visibility test (`$7E:1D7D` nonzero and bit 15 of `$7E:2DE6`
+  clear), hides while a full-screen game panel is open (`$7E:1F7E`/`$7E:1F7F`),
+  while the display is forced blank or anywhere in a fade (brightness below the
+  normal 15), and in Wide View whenever the field map is not valid or a Wide
+  View UI panel is covering the screen, so the overlay and player mana bar stay
+  hidden through centered/black screen transitions. It also hides when the
+  health bar's own BG2 tiles are no longer present (dialogue/menu windows drawn
+  over the HUD replace the bar tiles). In Wide View only genuine health-bar tiles are
+  relocated to the compact top-right position, so dialogue windows and
+  context-menu windows that share the same BG2 tilemap keep their corners and
+  borders attached. In addition, once Jake has at
+  least one point in his Magic attribute, the overlay draws a blue player mana
+  bar directly beneath the player's health bar: same width and grey outline as
+  the health bar, half its thickness, filled by current mana (`$7E:3C96`)
+  against Magic × 10 (`$7E:3BFB` block byte 1). When Jake has a spell equipped
+  in the status-screen Magic menu, a bright vertical marker inside the bar
+  shows the mana level remaining after paying that spell's cost. The equipped
+  spell's handler script id is at `$7E:3C13` and its known-spell byte pointer
+  is at `$7E:3C1A`; the six spell scripts charge `4 + spell byte` (Powerball,
+  Heal, Invisibility, Armor, Freeze) or `8 + 2 × spell byte` (Summon Spirit),
+  matching command `0xAA` at `$80:8B43`. The marker clamps to the bar interior
+  when current mana is below the cost. The mana bar is hidden while Magic is 0,
+  and the runner column shifts down to sit beneath it when it appears. The
+  overlay is part of the live presentation only: it is drawn above the game
+  picture (under the menu/FPS/OSD overlays), is not baked into framebuffer
+  screenshots, and headless/scripted verification runs are unaffected.
 
   **Shaders** are available from **Options → Shader** (persisted as
   `shader=<file>` / `shader=none` in `smk_config.ini`). The drop-down lists GLSL

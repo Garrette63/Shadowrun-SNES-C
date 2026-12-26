@@ -285,6 +285,49 @@ int snesrecomp_savestate_quick_next_slot(void) {
            ((latest + 1) % SNESRECOMP_QUICKSAVE_SLOTS);
 }
 
+/* Modification time of a slot's state file (primary, else backup). */
+static bool slot_state_time(int slot, long long *secs, long *nsecs) {
+    char path[512];
+    struct stat st;
+    snesrecomp_savestate_slot_paths(slot, path, sizeof(path), NULL, 0, NULL, 0);
+    if (stat(path, &st) != 0 || st.st_size <= 0) {
+        snesrecomp_savestate_backup_paths(slot, path, sizeof(path),
+                                          NULL, 0, NULL, 0);
+        if (stat(path, &st) != 0 || st.st_size <= 0) return false;
+    }
+#if defined(_WIN32)
+    *secs = (long long)st.st_mtime;
+    *nsecs = 0;
+#elif defined(__APPLE__)
+    *secs = (long long)st.st_mtimespec.tv_sec;
+    *nsecs = (long)st.st_mtimespec.tv_nsec;
+#else
+    *secs = (long long)st.st_mtim.tv_sec;
+    *nsecs = (long)st.st_mtim.tv_nsec;
+#endif
+    return true;
+}
+
+int snesrecomp_savestate_most_recent(void) {
+    /* No ensure_dir here: checking for saves must not create the save folder
+     * just from drawing the launcher. */
+    int best = -1;
+    long long best_sec = 0;
+    long best_nsec = 0;
+    for (int slot = 0; slot < SNESRECOMP_TOTAL_SAVESTATE_SLOTS; slot++) {
+        long long sec = 0;
+        long nsec = 0;
+        if (!slot_state_time(slot, &sec, &nsec)) continue;
+        if (best < 0 || sec > best_sec ||
+            (sec == best_sec && nsec > best_nsec)) {
+            best = slot;
+            best_sec = sec;
+            best_nsec = nsec;
+        }
+    }
+    return best;
+}
+
 void snesrecomp_savestate_quick_mark_latest(int quick_index) {
     if (quick_index < 0 || quick_index >= SNESRECOMP_QUICKSAVE_SLOTS) return;
     if (!snesrecomp_savestate_ensure_dir()) return;

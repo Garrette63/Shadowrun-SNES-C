@@ -522,6 +522,56 @@ static inline bool line_window_hit(const Ppu* ppu, int layer, int x) {
   return ((ppu->lineWinMask[layer][x >> 3] >> (x & 7)) & 1) != 0;
 }
 
+/* The game's field HUD routine ($81AEDB) draws the player health bar only
+ * while $7E:1D7D (16-bit) is nonzero and bit 15 of $7E:2DE6 is clear.
+ * Dialogue windows, menus and transitions set $7E:2DE6 bit 15 (e.g. $FFFE)
+ * to hide the health bar; the Wide View relocation of the BG2 health-bar
+ * block must be skipped then so the dialogue window stays intact. */
+static inline bool ppu_hudBarVisible(const Ppu* ppu) {
+  const uint8_t* ram = ppu->snes ? ppu->snes->ram : NULL;
+  if(!ram) return false;
+  uint16_t hudFlag = (uint16_t)(ram[0x1D7D] | ((uint16_t)ram[0x1D7E] << 8));
+  uint16_t modeFlag = (uint16_t)(ram[0x2DE6] | ((uint16_t)ram[0x2DE7] << 8));
+  return hudFlag != 0 && !(modeFlag & 0x8000);
+}
+
+/* BG tilemap entry covering native pixel (x,y) on `layer`. */
+static inline uint16_t ppu_bgTileEntry(const Ppu* ppu, int layer, int x, int y) {
+  const BgLayer* bg = &ppu->bgLayer[layer];
+  int px = (x + bg->hScroll) & 0x3ff;
+  int py = (y + bg->vScroll) & 0x3ff;
+  bool wideTiles = bg->bigTiles || ppu->mode == 5 || ppu->mode == 6;
+  int txBits = wideTiles ? 4 : 3;
+  int tyBits = bg->bigTiles ? 4 : 3;
+  int txHigh = wideTiles ? 0x200 : 0x100;
+  int tyHigh = bg->bigTiles ? 0x200 : 0x100;
+  uint16_t adr = bg->tilemapAdr +
+                 (uint16_t)((((py >> tyBits) & 0x1f) << 5) | ((px >> txBits) & 0x1f));
+  if((px & txHigh) && bg->tilemapWider) adr += 0x400;
+  if((py & tyHigh) && bg->tilemapHigher)
+    adr += bg->tilemapWider ? 0x800 : 0x400;
+  return ppu->vram[adr & 0x7fff];
+}
+
+/* Health-bar tiles are entries with palette 3 and tile index $004..$015
+ * (caps $004/$006/$007, segment fills $005/$008..$015); frame/window tiles
+ * use other indices, so only genuine bar tiles are moved by Wide View. */
+static inline bool ppu_isHealthBarTile(uint16_t tile) {
+  unsigned idx = tile & 0x03ffu;
+  return idx >= 0x004u && idx <= 0x015u && ((tile >> 10) & 7u) == 3u;
+}
+
+/* True when the player's field health bar is present in the BG2 tilemap.
+ * The game's health-bar routine writes fixed right-end cap tiles at native
+ * tile column 30, rows 1..3; dialogue/menu windows drawn over the HUD replace
+ * them, so this doubles as a "health bar is actually visible" test. */
+static inline bool ppu_hudBarPresent(const Ppu* ppu) {
+  if(!ppu->layer[2].mainScreenEnabled) return false;
+  return ppu_bgTileEntry(ppu, 2, 30 * 8, 1 * 8) == 0x6C04u &&
+         ppu_bgTileEntry(ppu, 2, 30 * 8, 2 * 8) == 0x6C07u &&
+         ppu_bgTileEntry(ppu, 2, 30 * 8, 3 * 8) == 0xEC04u;
+}
+
 static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, int y, bool sub, int* r, int* g, int* b) {
   // figure out which color is on this location on main- or subscreen, sets it in r, g, b
   // returns which layer it is: 0-3 for bg layer, 4 or 6 for sprites (depending on palette), 5 for backdrop
@@ -534,6 +584,8 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
   const int* modePriorities = prioritysPerMode[actMode];
   int modeLayerCount = layerCountPerMode[actMode];
   bool wideField = wideEnabled && ppu->wideWorldMapValid && !ppu->wideMenuUI;
+  bool hudBarVisible = ppu_hudBarVisible(ppu);
+  bool hudBarPresent = ppu_hudBarPresent(ppu);
   bool worldWideMap = wideField && ppu->mode == 1 &&
                       ppu->bgLayer[0].tilemapAdr == 0x7000 &&
                       ppu->bgLayer[1].tilemapAdr == 0x7400;
@@ -616,12 +668,33 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
         }
         bool wideBorder = false;
         if(wideField) wideBorder = borderX || ly < 8 || ly >= 216;
+        /* Wide View: move only the native field health-bar tiles (BG2 columns
+         * 19..30, rows 1..3) to the compact top-right placement, leaving any
+         * window/menu tiles in that area untouched; mirror ppu_renderBgLine. */
+        bool barHide = false, barMove = false;
+        if(wideField && hudBarVisible && hudBarPresent && curLayer == 2) {
+          if(x >= 258 && y < 24) {
+            int sx = x - 106, sy = y + 9;
+            if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, sx, sy)))
+              barMove = true;
+          }
+          if(!barMove && x >= 200 && x < 296 && y >= 8 && y < 32) {
+            if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, x - 48, y)))
+              barHide = true;
+          }
+        }
         // The field uses BG1 ($7000) and BG2 ($7400) as streamed world layers.
         // Decode those from the complete WRAM field maps in Wide View so the
         // center, border-replacement strips and extra side columns all share
         // one authoritative, tear-free source. Anchored full-screen UI/menu
         // panels and transitions stay on the centered native path.
-        if(worldWideMap && (curLayer == 0 || curLayer == 1)) {
+        if(barHide) {
+          pixel = 0;
+        } else if(barMove) {
+          int nx = (x - 106) + bg->hScroll;
+          int ny = (y + 9) + bg->vScroll;
+          pixel = ppu_getPixelForBgLayer(ppu, nx & 0x3ff, ny & 0x3ff, curLayer, curPriority);
+        } else if(worldWideMap && (curLayer == 0 || curLayer == 1)) {
           pixel = ppu_getPixelForWideMapBg(ppu, cx, ly, curLayer, curPriority);
         } else if(wideEnabled && !inCenter) {
           // Extra viewport columns: world BG0/BG1 comes from the WRAM map
@@ -1106,6 +1179,8 @@ static void ppu_renderBgLine(Ppu* ppu, int y) {
   int width = ppu->outputWidth;
   bool wide = ppu->wideEnabled;
   bool wideField = wide && ppu->wideWorldMapValid && !ppu->wideMenuUI;
+  bool hudBarVisible = ppu_hudBarVisible(ppu);
+  bool hudBarPresent = ppu_hudBarPresent(ppu);
   bool worldWideMap = wideField && ppu->mode == 1 &&
                       ppu->bgLayer[0].tilemapAdr == 0x7000 &&
                       ppu->bgLayer[1].tilemapAdr == 0x7400;
@@ -1130,6 +1205,31 @@ static void ppu_renderBgLine(Ppu* ppu, int y) {
       uint16_t packed = 0;
       bool border = wideField && (cx < 8 || cx >= 248 || ly < 8 || ly >= 216);
       bool inCenter = cx >= 0 && cx < 256;
+      /* The field health bar is the native BG2 tile block at columns 19..30,
+       * rows 1..3 (native pixels x 152..247, y 8..31; the bar grows leftward
+       * from the fixed right cap as max health rises). In Wide View move only
+       * the genuine health-bar tiles to a compact top-right placement (visible
+       * bar 5 px from the right edge and 5 px from the top; dx=+106, dy=-9)
+       * and hide only their old centered copies, leaving any dialogue/menu
+       * window tiles in the same region attached and untouched. */
+      if(wideField && hudBarVisible && hudBarPresent && layer == 2) {
+        if(x >= 258 && y < 24) {
+          int sx = x - 106;
+          int sy = y + 9;
+          if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, sx, sy))) {
+            int nx = (sx + bg->hScroll) & 0x3ff;
+            int ny = (sy + bg->vScroll) & 0x3ff;
+            dst[x] = ppu_getPixelForBgLayerRaw(ppu, nx, ny, layer);
+            continue;
+          }
+        }
+        if(x >= 200 && x < 296 && y >= 8 && y < 32) {
+          if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, x - 48, y))) {
+            dst[x] = 0;
+            continue;
+          }
+        }
+      }
       if(worldWideMap && (layer == 0 || layer == 1)) {
         packed = ppu_getPixelForWideMapBgRaw(ppu, cx, ly, layer);
       } else if(wide && !inCenter) {

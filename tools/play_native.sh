@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launch the strictly native Shadowrun build (windowed, live keyboard/gamepad input).
-# Shows the native launcher first: Start Game / Load Game / Options / Controls / About / Quit.
+# Shows the native launcher first: Continue / Start Game / Load Game / Options / Controls / About / Quit.
+# Continue (startup launcher only) loads the most recently written save slot.
 # Pass --no-launcher to skip the launcher (or set SMK_NO_LAUNCHER=1).
 # Also accepts srrun options such as --load-slot N.
 # Keys (default): W/A/S/D=D-pad  Tab=Start  LeftCtrl=Select  Q=L  E=R

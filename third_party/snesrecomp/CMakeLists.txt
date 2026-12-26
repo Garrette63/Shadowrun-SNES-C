@@ -68,6 +68,7 @@ add_library(snesrecomp STATIC
     src/func_table.c
     src/recomp_interp.c
     src/platform_sdl.c
+    src/runner_hud.c
     src/shader_gl.c
     src/launcher_screen.c
     src/version_update.c
@@ -118,7 +119,7 @@ else()
     if(SR_REPO_TAG_RESULT EQUAL 0 AND SR_REPO_TAG MATCHES "^v?[0-9]+\\.[0-9]+")
         set(SHADOWRUN_VERSION "${SR_REPO_TAG}")
     else()
-        set(SHADOWRUN_VERSION "v1.0.23")
+        set(SHADOWRUN_VERSION "v1.0.25")
     endif()
 endif()
 message(STATUS "Shadowrun launcher version: ${SHADOWRUN_VERSION}")

@@ -45,6 +45,12 @@ void snesrecomp_savestate_slot_name(int slot, char *out, size_t out_size);
 int  snesrecomp_savestate_quick_latest(void);
 int  snesrecomp_savestate_quick_next_slot(void);
 void snesrecomp_savestate_quick_mark_latest(int quick_index);
+
+/* Slot ID of the most recently written save across all slots (free slots
+ * 0..9 and quick slots 10..12, by state-file modification time, falling back
+ * to the backup state when the primary is missing), or -1 when no save
+ * exists. Used by the startup launcher's Continue entry. */
+int  snesrecomp_savestate_most_recent(void);
 uint64_t snesrecomp_savestate_build_id(void);
 
 #endif /* SNESRECOMP_SAVESTATE_H */

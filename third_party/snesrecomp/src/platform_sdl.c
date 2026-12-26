@@ -6,6 +6,7 @@
 #include "snesrecomp/platform.h"
 #include "snesrecomp/launcher_screen.h"
 #include "snesrecomp/menu_overlay.h"
+#include "snesrecomp/runner_hud.h"
 #include "snesrecomp/input.h"
 #include "snesrecomp/snesrecomp.h"
 #include "snesrecomp/log.h"
@@ -2343,6 +2344,14 @@ void platform_present_frame(const uint8_t *framebuffer) {
 
     int menu_h = menu_overlay_get_menubar_height();
     render_game_scene(menu_h);
+    if (!menu_overlay_is_active()) {
+        int out_w = 0, out_h = 0;
+        SDL_GetRendererOutputSize(s_renderer, &out_w, &out_h);
+        SDL_Rect game_dst = game_destination_rect(out_w, out_h, menu_h);
+        int rx, ry, rw, rh;
+        snesrecomp_active_video_rect(&rx, &ry, &rw, &rh);
+        runner_hud_draw(s_renderer, &game_dst, rw / 2, rh / 2);
+    }
     menu_overlay_render(s_renderer);   /* ImGui menu on top (no-op when disabled) */
     draw_toast();                      /* screenshot toast above the game */
     draw_status_indicators();          /* speed/FPS badges, bottom-right */
@@ -2661,6 +2670,7 @@ void platform_shutdown(void) {
         s_audio_dev = 0;
     }
     shader_gl_shutdown();
+    runner_hud_shutdown();
     if (s_texture)  SDL_DestroyTexture(s_texture);
     if (s_renderer) SDL_DestroyRenderer(s_renderer);
     if (s_window)   SDL_DestroyWindow(s_window);
