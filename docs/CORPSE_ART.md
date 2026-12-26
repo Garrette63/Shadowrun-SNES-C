@@ -194,6 +194,36 @@ pixels, and horizontal streaks, using only indices that exist in the enemy's
 palette. Keep the silhouette readable in every step; the point is that every
 animation frame shows the enemy corpse, not the generic human corpse.
 
+**Directional poses.** The orc corpse has four pose variants selected from
+the corpse object's facing direction `$11B4`:
+
+| Direction `$11B4` | Compass | Pose | Construction |
+|---|---|---|---|
+| 6, 7, 0 | NE, E, SE | E | horizontal, head right (`L` + `R`) |
+| 2, 3, 4 | SW, W, NW | W | horizontal mirror (swap cells + `0x40` H-flip flags) |
+| 1 | S | S | vertical, head down (clockwise-rotated `VL` + `VR`) |
+| 5 | N | N | vertical mirror (swap cells + `0x80` V-flip flags) |
+
+The vertical blocks are produced by rotating each 16x16 horizontal stage
+90° clockwise (`rotcw(c)[y][x] = c[15-x][y]`) before splitting it into top
+and bottom strips. This adds 16 blocks (`VL0..VL3`, `VR0..VR3`) for a total
+of 32; W and N reuse the same blocks via OAM flips, so they need no extra
+art. Trailer fragments for the four poses:
+
+```
+E: 22 0E 12 00 00    (bounds 22 0E, 1 row x 2 cols, flags 00 00)
+W: 22 0E 12 40 40    (same grid/bounds, H-flip both cells)
+S: 12 1E 21 00 00    (bounds 12 1E, 2 rows x 1 col, flags 00 00)
+N: 12 1E 21 80 80    (same grid/bounds, V-flip both cells)
+```
+
+The vertical bounds are `12 1E`, not the stock transient vertical-animation
+bounds `08 2A`: `T0/T1` also position the OAM origin (`origin = anchor -
+(T0/2, T1/2)`), and `12 1E` keeps the vertical body centered on the same
+screen point as the horizontal pose while still passing the cull check.
+Using `08 2A` shifted the vertical pose up/right and set the `$1474` bit
+`$0800` off-screen flag, which skipped the `$141C` decal flag.
+
 
 ### 2.5 Piece-list trailer and why it matters
 
@@ -224,6 +254,9 @@ existing custom piece list is 14 bytes total:
 
 The trailer bounds `22 0E` keep culling and the cursor target box identical
 to the stock lying corpse; the zero cell flags keep both halves unflipped.
+For directional art the trailer is pose-specific (see 2.4): the runtime
+rewrites all 14 bytes of the shared slot, including bounds, grid, and cell
+flags, before each object's animation tick and projection/OAM build.
 
 ### 2.6 Frame record layout
 
@@ -245,11 +278,12 @@ slot in the frame-data bank.
 
 Do not overwrite live sprite data. The previous `$94:9D80..$9E40` patch was
 actually referenced by another sprite kind; the current implementation moved
-the art to zero-filled padding gaps:
+the art to zero-filled padding gaps or unreferenced tile blocks:
 
-- `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40, EE80, EEC0, EF00, EF40`
-- `$8D:D600, D640, D680`
-- `$8A:8080`
+- horizontal: `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40, EE80, EEC0, EF00, EF40`
+  (12 blocks), `$8D:D600, D640, D680` (3), `$8A:8080` (1)
+- vertical: `$8D:D700` (1), `$8A:80C0` (1), `$95:F380`, `$95:F700` (2),
+  `$91:B100..B3C0` (12 blocks unreferenced by any live piece list)
 
 To find safe blocks for a new enemy:
 
@@ -257,6 +291,9 @@ To find safe blocks for a new enemy:
 2. Mark all referenced tile blocks `(bank, addr)`.
 3. Search the ROM for aligned, all-zero 64-byte blocks that are not
    referenced; prefer padding gaps between data structures (e.g. `$8D:EC80..EF40`).
+   For larger sets, unreferenced tile blocks in banks `$8E-$95` are also
+   candidates; verify with the full frame enumeration and the phase9 parity
+   scenarios.
 4. Avoid overwriting stock frame/piece-list data. The shared dynamic piece-list
    slot `$9B:9BC0` is already reused by the previous corpse patch; for a
    second concurrent custom corpse variant, select a separate unused slot and
@@ -265,7 +302,11 @@ To find safe blocks for a new enemy:
    - bank `$8D` block at `addr`: low6 = `$1F` → source bank `$AD`,
      word = `(addr & $FFC0) | $1F`;
    - bank `$8A` block at `addr`: low6 = `$1C` → source bank `$AA`,
-     word = `(addr & $FFC0) | $1C`.
+     word = `(addr & $FFC0) | $1C`;
+   - bank `$95` block at `addr`: low6 = `$07` → source bank `$95`,
+     word = `(addr & $FFC0) | $07`;
+   - bank `$91` block at `addr`: low6 = `$03` → source bank `$91`,
+     word = `(addr & $FFC0) | $03`.
 
 For the Massive Orc, the tile blocks are assigned as:
 
@@ -278,37 +319,66 @@ blocks 8,9   R0 top/bottom   $8D:EE80 / $8D:EEC0
 blocks 10,11 R1 top/bottom   $8D:EF00 / $8D:EF40
 blocks 12,13 R2 top/bottom   $8D:D600 / $8D:D640
 blocks 14,15 R3 top/bottom   $8D:D680 / $8A:8080
+
+blocks 16,17 VL0 top/bottom  $8D:D700 / $8A:80C0
+blocks 18,19 VL1 top/bottom  $95:F380 / $95:F700
+blocks 20,21 VL2 top/bottom  $91:B100 / $91:B140
+blocks 22,23 VL3 top/bottom  $91:B180 / $91:B1C0
+blocks 24,25 VR0 top/bottom  $91:B200 / $91:B240
+blocks 26,27 VR1 top/bottom  $91:B280 / $91:B2C0
+blocks 28,29 VR2 top/bottom  $91:B300 / $91:B340
+blocks 30,31 VR3 top/bottom  $91:B380 / $91:B3C0
 ```
 
 The installer `sr_corpse_art_install()` writes only the in-memory ROM copy:
-the 208-byte frame record, the initial 14-byte piece list, and all 16 tile
+the 208-byte frame record, the initial 14-byte piece list, and all 32 tile
 blocks from `s_massive_orc_corpse_block_offsets`. The ROM file on disk is
 never modified.
 
 
-### 2.8 Runtime animation selection
+### 2.8 Runtime animation and directional pose selection
 
-`sr_corpse_anim_wrapper()` is registered at `$80:ABBC`:
+Two per-object wrappers select art before the engine reads the shared
+piece-list slot:
 
-- The field update loop calls `$80:ABBC` for every active object every frame
-  with `X = object slot`.
-- On an animation tick, `$80:ABBC` reads the next frame word from the object's
-  `$120C` offset and queues that step's piece-list strips.
-- Before calling the original routine, the wrapper checks that the slot is a
-  mapped Massive Orc corpse (`s_corpse_variants`, kind `$0099`, frame 1), then
-  computes:
+1. `sr_corpse_anim_wrapper()` at `$80:ABBC`:
+   - called every frame for each active object with `X = object slot`;
+   - on an animation tick, `$80:ABBC` reads the next frame word from `$120C`
+     and queues that step's piece-list strips.
+2. `sr_corpse_project_wrapper()` at `$80:B1DB`:
+   - called from the field projection/OAM loop for each active object with
+     `Y = object slot`;
+   - reads the piece-list trailer for bounds/grid/flags and builds OAM entries.
+
+Both call `sr_corpse_select_art(slot)` before the original routine. It checks
+the slot is a mapped Massive Orc corpse (`s_corpse_variants`, kind `$0099`,
+frame 1), computes:
 
 ```c
 step = clamp(((off - 0x08) >> 1), 0, 11);
+dir  = $11B4 & 7;                    // 0=SE,1=S,2=SW,3=W,4=NW,5=N,6=NE,7=E
+pose = dir_to_pose[dir];             // {0,2,1,1,1,3,0,0} = E,S,W,W,W,N,E,E
 ```
 
-and calls `sr_corpse_set_piece_step(step)`, which rewrites the piece-list
-count + four tile words. The trailer is left constant.
-- Each animation step points at distinct static tile blocks, so the queued
-  uploads reference different tile data even when several corpses animate at
-  different steps in one frame.
-- The cache `s_corpse_piece_step` avoids redundant writes; it is reset by
-  `sr_corpse_art_install()`.
+and calls `sr_corpse_set_piece_pose(pose, step)`, which rewrites all 14 bytes
+of the shared piece-list slot: count, four tile words (swapping the two cells
+for W/N), and the 5-byte pose trailer.
+
+- Each pose/step points at distinct static tile blocks, so queued uploads
+  reference different tile data even when several corpses with different
+  directions animate in the same frame.
+- The shared trailer would be a conflict for multiple static corpses if it
+  were only updated during animation ticks. The second wrapper at `$80:B1DB`
+  rewrites the correct trailer immediately before each object's projection and
+  OAM build, so corpses facing different directions coexist correctly.
+- The cache pair `s_corpse_piece_pose` / `s_corpse_piece_step` avoids
+  redundant writes; both are reset by `sr_corpse_art_install()`.
+- Script `$0152` does not copy the victim's facing direction onto the spawned
+  remains, so the spawn wrapper captures it into `s_corpse_dirs[slot/2]`
+  (direction + 1, 0 = unset) and writes the object field too. Coordinate
+  matching prefers a same-coordinate actor slot whose object kind still equals
+  the enemy sprite kind; otherwise a stale same-coordinate slot with default
+  direction 0 can be selected.
 
 If adding a second custom enemy variant, generalize this table rather than
 hardcoding the Massive Orc data: add per-variant fields for the frame index,
@@ -333,13 +403,21 @@ For the Massive Orc implementation, the following was verified:
    the live CGRAM row selected by the corpse's OAM attribute matches
    `$8D:F28C` (the living Massive Orc palette) and 254/254 opaque pixels in
    the final frame match the key-`$06` palette colors.
-4. **OAM/trailer check**: left and right cells have the same unflipped
-   attributes, OAM tile bases match the piece-cell node values, and the
-   VRAM tile blocks land at those bases.
-5. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
+4. **OAM/trailer check**: left and right cells have matching attributes,
+   OAM tile bases match the piece-cell node values, and the VRAM tile blocks
+   land at those bases.
+5. **Directional pose check**: forcing each victim direction 0..7 and
+   spawning script `$0090` selects the expected pose:
+   - dirs 0,6,7 → E: horizontal cells at raw OAM x=165/181, y=62, no flips;
+   - dirs 2,3,4 → W: same cells/x/y, both OAM attrs `0x40` H-flip;
+   - dir 1 → S: vertical cells at x=173, y=54/70, no flips;
+   - dir 5 → N: vertical cells at x=173, y=54/70, both OAM attrs `0x80` V-flip.
+   All four poses finish with `$141C = $0001` and `$1474 = $0004`, and the
+   vertical pose center `(181,70)` matches the horizontal pose center.
+6. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
-6. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
+7. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
    scenarios (`5800/5800`, `3000/3000`, `2400/2400`, `10000/10000`,
    `14000/14000`, fallback `0`).
 
@@ -377,9 +455,13 @@ Reusable probe checks:
 7. **The old `$94:9D80..$9E40` blocks were live data for another sprite.**
    Always enumerate `$9B/$9C` piece lists and mark source tile blocks before
    choosing destinations.
-8. **Keep stock lying-corpse bounds in the trailer** (`22 0E`). A tall
-   standing-sprite trailer makes the cull test treat the corpse as off-screen,
-   skips the decal flag, and enlarges the cursor target box.
+8. **Keep lying-corpse bounds in the trailer** (`22 0E` for horizontal,
+   `12 1E` for the vertical pose). A tall standing-sprite trailer makes the
+   cull test treat the corpse as off-screen, skips the decal flag, and
+   enlarges the cursor target box. Note trailer bounds also position the OAM
+   origin; stock vertical animation bounds `08 2A` shifted the final vertical
+   pose and set `$1474` bit `$0800`, skipping the `$141C` decal flag.
+   `12 1E` centers the vertical pose on the horizontal pose and passes cull.
 9. **Zero extents/z in the frame header** prevent the corpse from floating
    above the floor; the stock corpse frame used zero extents/z after the fix.
 10. **`$1936` / script `$0282` is the only other frame-1 user.** Redirect it
@@ -388,7 +470,16 @@ Reusable probe checks:
 11. **Do not rely on `$80:AD9F` being entered through the function table for
     per-frame animation ticks.** `$80:ABBC` is the per-object animation update
     path that queues strips and is the reliable hook for per-step art.
-12. **Test with a probe that inspects WRAM/VRAM/OAM/CGRAM**, not just
+12. **Directional poses need pose-specific trailers, and a single shared
+    piece-list slot is read again during projection/OAM build.** Updating the
+    trailer only on animation ticks is not enough when multiple final corpses
+    face different directions. Wrap the per-object projection/OAM routine
+    `$80:B1DB` (Y = object slot) and rewrite the 14-byte slot there as well.
+13. **Test with a probe that inspects WRAM/VRAM/OAM/CGRAM**, not just
     screenshots: palette slot assignment, OAM flip bits, and cell tile bases
     are easier to catch in raw tables than by eye.
+14. **Script `$0152` leaves the spawned corpse direction at 0**, and saves can
+    contain stale actor slots at the same coordinates with direction 0. Capture
+    the victim direction at spawn time (preferring the slot whose object kind
+    matches the enemy kind) instead of relying on the corpse's `$11B4` field.
 

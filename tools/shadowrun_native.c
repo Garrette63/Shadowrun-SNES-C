@@ -367,6 +367,7 @@ extern void gen_80A7C2(void) __attribute__((weak));
 extern void gen_80A912(void) __attribute__((weak));
 extern void gen_80AA3C(void) __attribute__((weak));
 extern void gen_80ABBC(void) __attribute__((weak));
+extern void gen_80B1DB(void) __attribute__((weak));
 
 #define SR_SLIME_KIND              0x0069u
 #define SR_SLIME_HURTABLE_FLAG     0x2000u
@@ -596,7 +597,10 @@ _Static_assert(SR_CORPSE_COUNT <= 255u,
 /* Runtime only: variant id (1-based index into s_corpse_defs) for each
  * even object slot; 0 means "not a mapped corpse". */
 static uint8_t s_corpse_variants[SR_CORPSE_SLOTS / 2u];
-/* Animation step currently written into the shared piece-list slot. */
+/* Stored victim facing direction + 1 for each mapped corpse slot (0 = none). */
+static uint8_t s_corpse_dirs[SR_CORPSE_SLOTS / 2u];
+/* Pose and animation step currently written into the shared piece-list slot. */
+static int s_corpse_piece_pose = -1;
 static int s_corpse_piece_step = -1;
 
 static const SrCorpseDef *sr_corpse_def(uint16_t actor_type) {
@@ -976,6 +980,8 @@ static void sr_corpse_spawn_wrapper(void) {
     uint16_t spawn_kind = 0, spawn_script = 0;
     uint16_t rawx = 0, rawy = 0, rawz = 0;
     uint16_t variant = 0;
+    uint16_t victim_dir = 0;
+    bool have_victim_dir = false;
 
     if (w) {
         spawn_kind = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
@@ -994,9 +1000,17 @@ static void sr_corpse_spawn_wrapper(void) {
                 if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
                     uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
                     const SrCorpseDef *def = sr_corpse_def(type);
-                    if (def) variant = (uint16_t)((def - s_corpse_defs) + 1u);
+                    if (def) {
+                        variant = (uint16_t)((def - s_corpse_defs) + 1u);
+                        victim_dir = sr_wram_rd16(w, 0x11B4u + slot) & 7u;
+                        have_victim_dir = true;
+                    }
                 }
             } else {
+                uint16_t match_slot = 0xFFFFu;
+                const SrCorpseDef *match_def = NULL;
+                uint16_t fallback_slot = 0xFFFFu;
+                const SrCorpseDef *fallback_def = NULL;
                 for (uint16_t slot = 0; slot < SR_CORPSE_SLOTS; slot += 2u) {
                     uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
                     const SrCorpseDef *def = sr_corpse_def(type);
@@ -1004,8 +1018,27 @@ static void sr_corpse_spawn_wrapper(void) {
                     if ((sr_wram_rd16(w, SR_ACTOR_X + slot) >> 2) != rawx ||
                         (sr_wram_rd16(w, SR_ACTOR_Y + slot) >> 2) != rawy ||
                         (sr_wram_rd16(w, SR_ACTOR_Z + slot) >> 2) != rawz) continue;
-                    variant = (uint16_t)((def - s_corpse_defs) + 1u);
-                    break;
+                    /* Prefer the slot that still has the living sprite kind;
+                     * stale same-coordinate slots can have a default dir 0. */
+                    if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) ==
+                        def->actor_kind) {
+                        match_slot = slot;
+                        match_def = def;
+                        break;
+                    }
+                    if (fallback_slot == 0xFFFFu) {
+                        fallback_slot = slot;
+                        fallback_def = def;
+                    }
+                }
+                if (match_slot == 0xFFFFu) {
+                    match_slot = fallback_slot;
+                    match_def = fallback_def;
+                }
+                if (match_slot != 0xFFFFu) {
+                    variant = (uint16_t)((match_def - s_corpse_defs) + 1u);
+                    victim_dir = sr_wram_rd16(w, 0x11B4u + match_slot) & 7u;
+                    have_victim_dir = true;
                 }
             }
         }
@@ -1018,6 +1051,16 @@ static void sr_corpse_spawn_wrapper(void) {
         if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
             s_corpse_variants[slot >> 1] =
                 (variant != 0u && variant <= 255u) ? (uint8_t)variant : 0;
+            s_corpse_dirs[slot >> 1] =
+                have_victim_dir ? (uint8_t)((victim_dir & 7u) + 1u) : 0u;
+            /* Script $0152 does not copy the victim's facing direction onto
+             * the spawned remains; do it here for directional custom art. */
+            if (have_victim_dir && variant != 0u &&
+                variant <= SR_CORPSE_COUNT &&
+                s_corpse_defs[variant - 1u].corpse_frame ==
+                    SR_CORPSE_MASSIVE_ORC_FRAME) {
+                sr_wram_wr16(w, 0x11B4u + slot, victim_dir & 7u);
+            }
         }
     }
 }
@@ -1071,57 +1114,111 @@ static void sr_corpse_tick(uint8_t *w) {
     for (uint16_t slot = 0; slot < SR_CORPSE_SLOTS; slot += 2u) {
         uint8_t variant = s_corpse_variants[slot >> 1];
         if (variant == 0) continue;
-        if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND)
+        if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND) {
             s_corpse_variants[slot >> 1] = 0;
+            s_corpse_dirs[slot >> 1] = 0;
+        }
     }
 }
 
-/* Rewrite the shared piece-list slot so it selects the tile strips for
- * one animation step.  The count and trailer never change, so projection and
- * culling keep seeing the stock lying-corpse bounds while the draw routine
- * queues different tile blocks for each orc animation frame. */
-static void sr_corpse_set_piece_step(int step) {
+/* Directional poses for the Massive Orc corpse.  Each pose swaps the two
+ * cells and/or supplies its own trailer:
+ *   0 E: horizontal, head right;  1x2 grid, bounds 22 0E, no flips
+ *   1 W: horizontal mirror (swap cells + 0x40 H-flip on each cell)
+ *   2 S: vertical, head down;     2x1 grid, bounds 12 1E, no flips
+ *   3 N: vertical mirror (swap cells + 0x80 V-flip on each cell)
+ * The vertical bounds are centered on the same screen anchor as the
+ * horizontal pose and pass the cull check (stock transient vertical bounds
+ * 08 2A shifted the body and set the off-screen $0800 flag).  The vertical
+ * blocks are clockwise rotations of the horizontal stages. */
+typedef struct {
+    const uint16_t (*steps)[4];
+    bool swap_cells;
+    uint8_t trailer[5];
+} SrCorpsePose;
+
+static const SrCorpsePose s_massive_orc_poses[4] = {
+    { s_massive_orc_corpse_steps,  false, { 0x22, 0x0E, 0x12, 0x00, 0x00 } }, /* E */
+    { s_massive_orc_corpse_steps,  true,  { 0x22, 0x0E, 0x12, 0x40, 0x40 } }, /* W */
+    { s_massive_orc_corpse_vsteps, false, { 0x12, 0x1E, 0x21, 0x00, 0x00 } }, /* S */
+    { s_massive_orc_corpse_vsteps, true,  { 0x12, 0x1E, 0x21, 0x80, 0x80 } }, /* N */
+};
+
+/* Facing directions 0..7: 0=SE, 1=S, 2=SW, 3=W, 4=NW, 5=N, 6=NE, 7=E. */
+static const uint8_t s_massive_orc_dir_pose[8] = {
+    0, 2, 1, 1, 1, 3, 0, 0
+};
+
+/* Rewrite the shared 14-byte piece-list slot so it selects the tile strips
+ * and pose trailer for one animation step.  Projection/OAM building and the
+ * animation tick both call this per object, so the slot can be shared while
+ * corpses facing different directions render independently. */
+static void sr_corpse_set_piece_pose(int pose, int step) {
+    if (pose < 0) pose = 0;
+    if (pose > 3) pose = 3;
     if (step < 0) step = 0;
     if (step > 11) step = 11;
-    if (step == s_corpse_piece_step) return;
+    if (pose == s_corpse_piece_pose && step == s_corpse_piece_step) return;
     Snes *sn = snesrecomp_get_snes();
     if (!sn || !sn->cart || !sn->cart->rom) return;
-    if ((uint32_t)SR_CORPSE_ART_PIECES_OFFSET + 9u > sn->cart->romSize) return;
+    if ((uint32_t)SR_CORPSE_ART_PIECES_OFFSET + 14u > sn->cart->romSize) return;
     uint8_t *p = sn->cart->rom + SR_CORPSE_ART_PIECES_OFFSET;
-    const uint16_t *words = s_massive_orc_corpse_steps[step];
+    const SrCorpsePose *cfg = &s_massive_orc_poses[pose];
+    const uint16_t *w = cfg->steps[step];
+    uint16_t words[4];
+    if (cfg->swap_cells) {
+        words[0] = w[2]; words[1] = w[3];
+        words[2] = w[0]; words[3] = w[1];
+    } else {
+        words[0] = w[0]; words[1] = w[1];
+        words[2] = w[2]; words[3] = w[3];
+    }
     p[0] = 0x02u;
     for (int i = 0; i < 4; i++) {
         p[1 + 2 * i] = (uint8_t)(words[i] & 0xFFu);
         p[2 + 2 * i] = (uint8_t)(words[i] >> 8);
     }
+    for (int i = 0; i < 5; i++) p[9 + i] = cfg->trailer[i];
+    s_corpse_piece_pose = pose;
     s_corpse_piece_step = step;
 }
 
-/* Per-object animation wrapper.  The field loop calls $80:ABBC every frame
- * with X = object slot, and on each animation tick it reads the frame-word
- * offset from $120C, queues that step's piece-list strips for upload, then
- * advances $120C by two.  Before calling the original routine, select the
- * matching orc art stage for a Massive Orc corpse from $120C; because each
- * step's tile blocks are distinct static ROM data, multiple corpses at
- * different steps can queue their own strips in the same frame. */
-static void sr_corpse_anim_wrapper(void) {
+/* Select the current directional pose/step for a mapped Massive Orc corpse. */
+static void sr_corpse_select_art(uint16_t slot) {
     uint8_t *w = bus_get_wram();
-    uint16_t slot = g_cpu.X;
-    if (w && slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
-        uint8_t variant = s_corpse_variants[slot >> 1];
-        if (variant != 0u && variant <= SR_CORPSE_COUNT &&
-            s_corpse_defs[variant - 1u].corpse_frame ==
-                SR_CORPSE_MASSIVE_ORC_FRAME &&
-            sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) == SR_CORPSE_KIND &&
-            (sr_wram_rd16(w, 0x1054u + slot) & 0x7FFFu) ==
-                SR_CORPSE_MASSIVE_ORC_FRAME) {
-            uint16_t off = sr_wram_rd16(w, 0x120Cu + slot);
-            int step = (off >= 0x08u) ? (((int)off - 0x08) >> 1) : 0;
-            if (step > 11) step = 11;
-            sr_corpse_set_piece_step(step);
-        }
-    }
+    if (!w || slot >= SR_CORPSE_SLOTS || (slot & 1u) != 0u) return;
+    uint8_t variant = s_corpse_variants[slot >> 1];
+    if (variant == 0u || variant > SR_CORPSE_COUNT) return;
+    if (s_corpse_defs[variant - 1u].corpse_frame !=
+        SR_CORPSE_MASSIVE_ORC_FRAME) return;
+    if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND) return;
+    if ((sr_wram_rd16(w, 0x1054u + slot) & 0x7FFFu) !=
+        SR_CORPSE_MASSIVE_ORC_FRAME) return;
+    uint16_t off = sr_wram_rd16(w, 0x120Cu + slot);
+    int step = (off >= 0x08u) ? (((int)off - 0x08) >> 1) : 0;
+    if (step > 11) step = 11;
+    uint16_t dir = sr_wram_rd16(w, 0x11B4u + slot) & 7u;
+    if (s_corpse_dirs[slot >> 1] != 0u)
+        dir = (uint16_t)((s_corpse_dirs[slot >> 1] - 1u) & 7u);
+    sr_corpse_set_piece_pose(s_massive_orc_dir_pose[dir], step);
+}
+
+/* Per-object animation wrapper.  The field loop calls $80:ABBC every frame
+ * with X = object slot; before the engine processes an animation tick,
+ * select the object's directional pose/step so this frame's queued strips
+ * match the facing direction. */
+static void sr_corpse_anim_wrapper(void) {
+    sr_corpse_select_art(g_cpu.X);
     if (gen_80ABBC) gen_80ABBC();
+}
+
+/* Per-object projection/OAM wrapper.  $80:B1DB is called from the sprite
+ * projection loop with Y = object slot; select the pose before it reads the
+ * piece-list trailer and builds OAM entries, so multiple corpses at different
+ * directions keep their own grid orientation/flip flags. */
+static void sr_corpse_project_wrapper(void) {
+    sr_corpse_select_art(g_cpu.Y);
+    if (gen_80B1DB) gen_80B1DB();
 }
 
 /* Slimey Toxic Wastes (actor kind $69) normally reject all damage: their
@@ -1240,6 +1337,7 @@ static void sr_corpse_art_install(void) {
                      s_massive_orc_corpse_tiles + i * 64u, 64u);
     }
 #undef SR_ROM_PATCH
+    s_corpse_piece_pose = -1;
     s_corpse_piece_step = -1;
 }
 
@@ -1271,6 +1369,7 @@ void sr_native_register(void) {
     if (gen_80A7C2) func_table_register(0x80A7C2u, sr_corpse_spawn_wrapper);
     if (gen_80D12C) func_table_register(0x80D12Cu, sr_corpse_frame_wrapper);
     if (gen_80ABBC) func_table_register(0x80ABBCu, sr_corpse_anim_wrapper);
+    if (gen_80B1DB) func_table_register(0x80B1DBu, sr_corpse_project_wrapper);
     if (sr_mouse_register) sr_mouse_register();
 }
 

@@ -274,23 +274,29 @@ created `extracted_data/` with its ROM bank files.
   loaded in-memory ROM copy (never the ROM file on disk): it replaces the
   208-byte kind `$0099` frame 1 record at `$8C:CAA4` with a twelve-step
   animated orc corpse whose shared piece-list slot at `$9B:9BC0` is rewritten
-  per object per animation step by a `$80:ABBC` animation wrapper. Every animation
+  per object per animation step by a `$80:ABBC` animation wrapper and per
+  object before projection/OAM build by a `$80:B1DB` wrapper. Every animation
   step shows the orc corpse (four crispness stages per half: clean, light,
   medium and heavy static) stepping through a glitch-settle cycle that ends on
-  the clean resting orc corpse, keeping the stock `1C 0C` timing. The custom
-  frame header carries the living Massive Orc enemy's palette key byte `$06`
-  (not the generic corpse key `$38`), so the dynamic OBJ palette lookup loads
-  the enemy's green/pink/brown palette for the corpse. The sixteen 64-byte tile
-  blocks for the four left/right cell stages live in zero-filled padding gaps
-  (`$8D:EC80..EF40`, `$8D:D600..D680`, `$8A:8080`), so the old
-  `$94:9D80..$9E40` overwrite is gone and the stock tiles there are left
-  intact. The frame header uses the stock lying-corpse bounds (zero x/y
-  extents and zero z offset) and the piece-list trailer keeps lying-corpse
-  screen bounds, so the corpse sits on the floor and is culled/flagged as a
-  decal exactly like the stock corpse animation. The stock generic corpse
-  frames 0/2, animated blood-pool frame-1 behaviour and `$00A1` damage
-  numbers remain unchanged. The full art/palette/placement workflow for
-  adding another enemy's corpse is documented in
+  the clean resting orc corpse, keeping the stock `1C 0C` timing. Four
+  directional poses follow the dead actor's facing direction (`$11B4`):
+  east/west use horizontal poses (west is a mirrored cell-order/H-flip
+  variant) and south/north use 90°-rotated vertical poses (north is the
+  V-flip mirror), with pose-specific trailers and centered vertical bounds.
+  The custom frame header carries the living Massive Orc enemy's palette key
+  byte `$06` (not the generic corpse key `$38`), so the dynamic OBJ palette
+  lookup loads the enemy's green/pink/brown palette for the corpse. The
+  thirty-two 64-byte tile blocks for the horizontal and rotated vertical
+  stages live in zero-filled padding gaps or unreferenced tile blocks
+  (`$8D:EC80..EF40`, `$8D:D600..D700`, `$8A:8080..80C0`, `$95:F380/F700`,
+  `$91:B100..B3C0`), so the old `$94:9D80..$9E40` overwrite is gone and the
+  stock tiles there are left intact. The frame header uses the stock
+  lying-corpse bounds (zero x/y extents and zero z offset) and the piece-list
+  trailer keeps lying-corpse screen bounds, so the corpse sits on the floor
+  and is culled/flagged as a decal exactly like the stock corpse animation.
+  The stock generic corpse frames 0/2, animated blood-pool frame-1 behaviour
+  and `$00A1` damage numbers remain unchanged. The full art/palette/placement
+  workflow for adding another enemy's corpse is documented in
   [`docs/CORPSE_ART.md`](docs/CORPSE_ART.md).
 
   **Shaders** are available from **Options → Shader** (persisted as
