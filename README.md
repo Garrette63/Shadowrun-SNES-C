@@ -299,18 +299,7 @@ created `extracted_data/` with its ROM bank files.
   header uses the stock lying-corpse bounds (zero x/y extents and zero z
   offset) and the piece-list trailer keeps lying-corpse screen bounds, so the
   corpse sits on the floor and is culled/flagged as a decal exactly like the
-  stock corpse animation. The death sparkle effect (kind `$009E`; script
-  `$015E` for the observed orc type, with sibling death-sparkle scripts using
-  the same kind) that follows a Massive Orc death is matched by coordinates to
-  the recent custom corpse via a short-lived pending ring. Rather than
-  touching palette `$45` (the Nuyen/UI palette) or any CGRAM entry, marked
-  sparkles use the existing stock red palette key `$26` and a private remapped
-  copy of the sparkle tile stored in unreferenced bank-`$95` block `$95:EF40`
-  (file `$AEF40`). Per-object wrappers swap the shared `$009E` piece-list tile
-  words between stock `44 8D 00 80` and blood `47 EF 00 80` and set
-  `$1264+slot` to `$26` only for marked objects. No palette or CGRAM bytes are
-  modified, so the Nuyen color stays intact; sparkles from other deaths keep
-  stock art and key `$02`.
+  stock corpse animation.
   The stock generic corpse frames 0/2, animated blood-pool frame-1 behaviour
   and `$00A1` damage numbers remain unchanged. The full art/palette/placement
   workflow for adding another enemy's corpse is documented in

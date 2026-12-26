@@ -426,68 +426,6 @@ to that variant's piece-list slot. The current frame-1 slot and `$9B:9BC0`
 slot hold the Massive Orc art; a second simultaneous variant needs its own
 frame record and piece-list slot.
 
-### 2.8.1 Blood-recolored death sparkle (only with the custom corpse)
-
-A real Massive Orc death (triggered through `$80:8691`) produces three spawns
-on `saves/slot_03.state`:
-
-1. damage number kind `$00A1` / script `$010F`;
-2. the corpse kind `$0099` / script `$0090`;
-3. about 15 frames later, a sparkle effect kind `$009E` frame 0 at the
-   victim's position (about 1 x / 4 y units away). Script `$015E` was observed
-   for orc type `$08F8`; sibling death-sparkle scripts such as `$015F` / `$0164`
-   use the same kind `$009E` art, so matching is by kind and coordinates, not a
-   single script id.
-
-The `$009E` frame header uses palette key `$02` and its one-frame sparkle art
-uses palette indices `7, 8, 11, 13, 15`. To make only the Massive Orc death
-sparkle read as blood:
-
-- **Associate the sparkle with the recent custom corpse.** When the spawn
-  wrapper recognizes a mapped ORC corpse variant, it records the victim's
-  world coordinates in a small pending ring (`s_corpse_blood_pending`, 4
-  entries, 90-frame lifetime). When any kind `$009E` sparkle spawn happens
-  within 32 units in x/y/z of a pending ORC corpse coordinate, the
-  new object slot is added to `s_corpse_blood_effects` and the pending entry
-  is consumed. Other enemy deaths have no ORC pending entry, so their
-  sparkles are unchanged; object slots are cleared from the ring when reused
-  or when their kind no longer equals `$009E`.
-- **Use an existing stock red palette, not `$45` or CGRAM writes.** Key `$45`
-  is the Nuyen/UI palette and is shared by the Nuyen display's palette row.
-  Reusing key `$45`, patching its ROM row (`$8D:FA6C`), or overriding the OBJ
-  CGRAM row allocated to it can turn Nuyen red. Instead the blood sparkle uses
-  the existing stock palette key **`$26`**, whose indices `1..5` are already a
-  red ramp (`(31,4,3)`, `(26,3,3)`, `(20,2,2)`, `(14,1,1)`, `(8,0,0)`). No
-  palette bytes or CGRAM entries are modified anywhere.
-- **Give marked effects a private remapped tile copy.** The stock `$009E`
-  sparkle art uses palette indices `7, 8, 11, 13, 15` under key `$02`. A
-  64-byte remapped top tile block (same shape, indices mapped `7->4`, `8->3`,
-  `11->1`, `13->5`, `15->2`) is placed in an unreferenced bank-`$95` tile slot
-  at file `$AEF40` (`$95:EF40`); the installer patches only that tile block in
-  the in-memory ROM copy. The stock `$009E` piece list at `$9C:85B1` (file
-  `$E05B1`) is `01 44 8D 00 80 ...`: count 1, top word `$8D44`, bottom word
-  `$8000`. Its four tile-word bytes at file `$E05B2` are swapped per object
-  (`47 EF 00 80` for marked objects, `44 8D 00 80` for others); the bottom
-  word stays the stock empty `$8000` block. The frame/piece-list count and
-  trailer are left intact.
-- **Apply the swap per object before the engine reads the piece list.**
-  `sr_corpse_effect_art_select(slot)` runs in the `$80:ABBC` animation wrapper,
-  the `$80:B1DB` projection wrapper, and after the `$80:D12C` frame-set
-  wrapper for kind `$009E`. For marked slots it swaps the shared piece-list
-  words to `47 EF 00 80` and sets object `$1264+slot = $26`; for unmarked
-  `$009E` slots it restores `44 8D 00 80` and key `$02`. Non-`$009E` wrappers
-  also restore the stock words whenever the shared list was left in blood
-  form. Marked objects therefore render the remapped red tile art through the
-  stock key-`$26` palette, while all other sparkles keep stock art/key `$02`.
-
-The pending ring is consumed when a later sparkle matches; if a death path
-spawns the sparkle just before the corpse, a 30-frame recent-sparkle ring lets
-the arriving ORC corpse match and tag it retroactively.
-
-This keeps the shape/animation of the stock death sparkle while changing only
-the matched Massive Orc effect to blood colors. Other `$009E` spawns remain on
-key `$02` and their original palette.
-
 ### 2.9 Verification checklist
 
 For the Massive Orc implementation, the following was verified:
@@ -520,21 +458,10 @@ For the Massive Orc implementation, the following was verified:
    W-down; live deaths advance `s_corpse_face_rng` on every spawn so the 50/50
    roll varies. No direction produces a vertical body. All poses finish with
    `$141C = $0001` and `$1474 = $0004`.
-6. **Blood sparkle check**: a lethal `$80:8691` hit on the saved Massive Orc
-   (`saves/slot_03.state`) spawns `$00A1` damage number, `$0099` corpse, then
-   `$009E`/`$015E` sparkle at the victim's coordinates. The sparkle object's
-   `$1264` palette key becomes `$0026`; while it is projected the shared
-   piece-list tile-word bytes are temporarily `47 EF 00 80` (stock
-   `44 8D 00 80` otherwise), its CGRAM row is the stock key-`$26` red palette,
-   and a probe screenshot shows the sparkle as a red blood burst. No palette
-   bytes or CGRAM entries are written by the mod (the Nuyen/UI key-`$45` row
-   `$8D:FA6C` stays stock). A standalone `$009E`/`$015E` spawn with no pending
-   ORC corpse keeps `$1264 = $0002` and the stock `44 8D 00 80` words/key-`$02`
-   palette.
-7. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
+6. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
-8. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
+7. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
    scenarios (`5800/5800`, `3000/3000`, `2400/2400`, `10000/10000`,
    `14000/14000`, fallback `0`).
 
@@ -543,11 +470,7 @@ Reusable probe checks:
 - spawn with `func_table_call_jsr($80A7C2)` (`kind=$0099`, x=slot for script
   `$0090` or x=X for script `$0152`, y, z, script);
 - dump object fields `$1054`, `$10AC`, `$120C`, `$141C`, `$1474`, `$3F5C`;
-- dump OAM shadow at WRAM `$3CE4` and inspect tile/attr bytes (OBJ palette
-  row is `(attr >> 1) & 7` in this engine's OAM attribute encoding);
-- trigger real deaths with the shared damage routine `$80:8691` (X = victim
-  slot, 16-bit A = damage, Y = `$FFFF`, DP scratch at 0) and log `$80:A7C2`
-  spawn calls to see the damage number, corpse, and `$009E` sparkle order;
+- dump OAM shadow at WRAM `$3CE4` and inspect tile/attr bytes;
 - search VRAM ($0000..$FFFF) for the expected 64-byte tile block patterns;
   distinguish face-up (blocks 0-15) from face-down (blocks 16-31), skipping
   all-zero blocks because they match everywhere;
@@ -615,22 +538,4 @@ Reusable probe checks:
     not replace the full vertical roll used for the face-down variant. Apply
     the vertical flip plus `8 -> 3`, `9 -> 4` remap to every stage so the
     face-down animation matches the face-up glitch cycle.
-17. **Do not use key `$45` for the death sparkle recolor.** Key `$45` is the
-    Nuyen/UI palette; reusing it (or patching its ROM row `$8D:FA6C` / its
-    allocated OBJ CGRAM row) makes Nuyen share the blood palette and turn red.
-    Use an existing stock palette with the needed colors instead: key `$26`
-    already has a 5-step red ramp at indices `1..5`, so remap the sparkle tile
-    indices (`7->4`, `8->3`, `11->1`, `13->5`, `15->2`) and leave every palette
-    byte and CGRAM entry untouched.
-18. **When swapping a shared piece list per object, start at the tile-word
-    bytes, not the piece-list base.** The `$009E` list at file `$E05B1` begins
-    with count byte `01`; the words start at `$E05B2`. Writing at `$E05B1`
-    corrupts the count (observed as `0x47`) and makes the effect disappear.
-    The remapped tile block must also be an unreferenced block (here bank `$95`
-    file `$AEF40`) and the swap applied before `$80:ABBC`/`$80:B1DB` read the
-    list, restoring stock words for all other objects.
-19. **The engine's OAM attribute palette row is `(attr >> 1) & 7`, not
-    `attr & 7`.** Verify CGRAM rows using that formula; e.g. the corpse
-    key-`$06` row appears at attr `0x24` (row 2) and the marked sparkle's
-    stock key-`$26` row appears at attr `0x22` (row 1).
 
