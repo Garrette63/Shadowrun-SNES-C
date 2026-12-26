@@ -194,35 +194,29 @@ pixels, and horizontal streaks, using only indices that exist in the enemy's
 palette. Keep the silhouette readable in every step; the point is that every
 animation frame shows the enemy corpse, not the generic human corpse.
 
-**Directional poses.** The orc corpse has four pose variants selected from
-the corpse object's facing direction `$11B4`:
+**Directional poses.** The orc corpse has two horizontal lying poses selected
+from the corpse object's facing direction `$11B4`:
 
 | Direction `$11B4` | Compass | Pose | Construction |
 |---|---|---|---|
-| 6, 7, 0 | NE, E, SE | E | horizontal, head right (`L` + `R`) |
-| 2, 3, 4 | SW, W, NW | W | horizontal mirror (swap cells + `0x40` H-flip flags) |
-| 1 | S | S | vertical, head down (clockwise-rotated `VL` + `VR`) |
-| 5 | N | N | vertical mirror (swap cells + `0x80` V-flip flags) |
+| 5, 6, 7, 0 | N, NE, E, SE | E | horizontal, head right (`L` + `R`) |
+| 1, 2, 3, 4 | S, SW, W, NW | W | horizontal mirror (swap cells + `0x40` H-flip flags) |
 
-The vertical blocks are produced by rotating each 16x16 horizontal stage
-90° clockwise (`rotcw(c)[y][x] = c[15-x][y]`) before splitting it into top
-and bottom strips. This adds 16 blocks (`VL0..VL3`, `VR0..VR3`) for a total
-of 32; W and N reuse the same blocks via OAM flips, so they need no extra
-art. Trailer fragments for the four poses:
+This mirrors the stock generic corpse grouping (faces 1–4 vs 5,6,7,0).
+Vertical / near-vertical poses were tried and removed: a straight-up or
+straight-down body looked wrong in the isometric view (and vertical trailer
+bounds such as `08 2A` also shifted the OAM anchor and set the `$0800`
+off-screen flag). Keep bodies horizontal even for south/north-facing deaths.
+
+Trailer fragments for the two poses:
 
 ```
 E: 22 0E 12 00 00    (bounds 22 0E, 1 row x 2 cols, flags 00 00)
 W: 22 0E 12 40 40    (same grid/bounds, H-flip both cells)
-S: 12 1E 21 00 00    (bounds 12 1E, 2 rows x 1 col, flags 00 00)
-N: 12 1E 21 80 80    (same grid/bounds, V-flip both cells)
 ```
 
-The vertical bounds are `12 1E`, not the stock transient vertical-animation
-bounds `08 2A`: `T0/T1` also position the OAM origin (`origin = anchor -
-(T0/2, T1/2)`), and `12 1E` keeps the vertical body centered on the same
-screen point as the horizontal pose while still passing the cull check.
-Using `08 2A` shifted the vertical pose up/right and set the `$1474` bit
-`$0800` off-screen flag, which skipped the `$141C` decal flag.
+W reuses the same 16 tile blocks as E; only the cell order and per-cell
+H-flip flags change, so no extra tile blocks are needed.
 
 
 ### 2.5 Piece-list trailer and why it matters
@@ -278,12 +272,10 @@ slot in the frame-data bank.
 
 Do not overwrite live sprite data. The previous `$94:9D80..$9E40` patch was
 actually referenced by another sprite kind; the current implementation moved
-the art to zero-filled padding gaps or unreferenced tile blocks:
+the art to zero-filled padding gaps:
 
-- horizontal: `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40, EE80, EEC0, EF00, EF40`
+- `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40, EE80, EEC0, EF00, EF40`
   (12 blocks), `$8D:D600, D640, D680` (3), `$8A:8080` (1)
-- vertical: `$8D:D700` (1), `$8A:80C0` (1), `$95:F380`, `$95:F700` (2),
-  `$91:B100..B3C0` (12 blocks unreferenced by any live piece list)
 
 To find safe blocks for a new enemy:
 
@@ -302,11 +294,7 @@ To find safe blocks for a new enemy:
    - bank `$8D` block at `addr`: low6 = `$1F` → source bank `$AD`,
      word = `(addr & $FFC0) | $1F`;
    - bank `$8A` block at `addr`: low6 = `$1C` → source bank `$AA`,
-     word = `(addr & $FFC0) | $1C`;
-   - bank `$95` block at `addr`: low6 = `$07` → source bank `$95`,
-     word = `(addr & $FFC0) | $07`;
-   - bank `$91` block at `addr`: low6 = `$03` → source bank `$91`,
-     word = `(addr & $FFC0) | $03`.
+     word = `(addr & $FFC0) | $1C`.
 
 For the Massive Orc, the tile blocks are assigned as:
 
@@ -319,19 +307,10 @@ blocks 8,9   R0 top/bottom   $8D:EE80 / $8D:EEC0
 blocks 10,11 R1 top/bottom   $8D:EF00 / $8D:EF40
 blocks 12,13 R2 top/bottom   $8D:D600 / $8D:D640
 blocks 14,15 R3 top/bottom   $8D:D680 / $8A:8080
-
-blocks 16,17 VL0 top/bottom  $8D:D700 / $8A:80C0
-blocks 18,19 VL1 top/bottom  $95:F380 / $95:F700
-blocks 20,21 VL2 top/bottom  $91:B100 / $91:B140
-blocks 22,23 VL3 top/bottom  $91:B180 / $91:B1C0
-blocks 24,25 VR0 top/bottom  $91:B200 / $91:B240
-blocks 26,27 VR1 top/bottom  $91:B280 / $91:B2C0
-blocks 28,29 VR2 top/bottom  $91:B300 / $91:B340
-blocks 30,31 VR3 top/bottom  $91:B380 / $91:B3C0
 ```
 
 The installer `sr_corpse_art_install()` writes only the in-memory ROM copy:
-the 208-byte frame record, the initial 14-byte piece list, and all 32 tile
+the 208-byte frame record, the initial 14-byte piece list, and all 16 tile
 blocks from `s_massive_orc_corpse_block_offsets`. The ROM file on disk is
 never modified.
 
@@ -357,12 +336,12 @@ frame 1), computes:
 ```c
 step = clamp(((off - 0x08) >> 1), 0, 11);
 dir  = $11B4 & 7;                    // 0=SE,1=S,2=SW,3=W,4=NW,5=N,6=NE,7=E
-pose = dir_to_pose[dir];             // {0,2,1,1,1,3,0,0} = E,S,W,W,W,N,E,E
+pose = dir_to_pose[dir];             // {0,1,1,1,1,0,0,0} = E,W,W,W,W,E,E,E
 ```
 
 and calls `sr_corpse_set_piece_pose(pose, step)`, which rewrites all 14 bytes
 of the shared piece-list slot: count, four tile words (swapping the two cells
-for W/N), and the 5-byte pose trailer.
+for W), and the 5-byte pose trailer.
 
 - Each pose/step points at distinct static tile blocks, so queued uploads
   reference different tile data even when several corpses with different
@@ -408,12 +387,10 @@ For the Massive Orc implementation, the following was verified:
    land at those bases.
 5. **Directional pose check**: forcing each victim direction 0..7 and
    spawning script `$0090` selects the expected pose:
-   - dirs 0,6,7 → E: horizontal cells at raw OAM x=165/181, y=62, no flips;
-   - dirs 2,3,4 → W: same cells/x/y, both OAM attrs `0x40` H-flip;
-   - dir 1 → S: vertical cells at x=173, y=54/70, no flips;
-   - dir 5 → N: vertical cells at x=173, y=54/70, both OAM attrs `0x80` V-flip.
-   All four poses finish with `$141C = $0001` and `$1474 = $0004`, and the
-   vertical pose center `(181,70)` matches the horizontal pose center.
+   - dirs 0,5,6,7 → E: horizontal cells at raw OAM x=165/181, y=62, no flips;
+   - dirs 1,2,3,4 → W: same cells/x/y, both OAM attrs `0x40` H-flip.
+   No direction produces a vertical body. All poses finish with
+   `$141C = $0001` and `$1474 = $0004`.
 6. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
@@ -455,13 +432,12 @@ Reusable probe checks:
 7. **The old `$94:9D80..$9E40` blocks were live data for another sprite.**
    Always enumerate `$9B/$9C` piece lists and mark source tile blocks before
    choosing destinations.
-8. **Keep lying-corpse bounds in the trailer** (`22 0E` for horizontal,
-   `12 1E` for the vertical pose). A tall standing-sprite trailer makes the
-   cull test treat the corpse as off-screen, skips the decal flag, and
-   enlarges the cursor target box. Note trailer bounds also position the OAM
-   origin; stock vertical animation bounds `08 2A` shifted the final vertical
-   pose and set `$1474` bit `$0800`, skipping the `$141C` decal flag.
-   `12 1E` centers the vertical pose on the horizontal pose and passes cull.
+8. **Keep lying-corpse bounds in the trailer** (`22 0E`). A tall
+   standing-sprite trailer makes the cull test treat the corpse as off-screen,
+   skips the decal flag, and enlarges the cursor target box. Trailer bounds
+   also position the OAM origin; do not use vertical poses/trailers (`08 2A`
+   shifted the body and set `$1474` bit `$0800`, skipping the `$141C` decal
+   flag). Map north/south facing to the horizontal E/W poses instead.
 9. **Zero extents/z in the frame header** prevent the corpse from floating
    above the floor; the stock corpse frame used zero extents/z after the fix.
 10. **`$1936` / script `$0282` is the only other frame-1 user.** Redirect it

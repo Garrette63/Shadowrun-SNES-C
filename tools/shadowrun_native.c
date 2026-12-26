@@ -1121,32 +1121,28 @@ static void sr_corpse_tick(uint8_t *w) {
     }
 }
 
-/* Directional poses for the Massive Orc corpse.  Each pose swaps the two
- * cells and/or supplies its own trailer:
+/* Two horizontal lying poses for the Massive Orc corpse.  Vertical poses
+ * (straight up/down) looked wrong in the isometric view, so every direction
+ * uses one of these horizontal orientations; each pose swaps the cells
+ * and/or supplies its own trailer:
  *   0 E: horizontal, head right;  1x2 grid, bounds 22 0E, no flips
- *   1 W: horizontal mirror (swap cells + 0x40 H-flip on each cell)
- *   2 S: vertical, head down;     2x1 grid, bounds 12 1E, no flips
- *   3 N: vertical mirror (swap cells + 0x80 V-flip on each cell)
- * The vertical bounds are centered on the same screen anchor as the
- * horizontal pose and pass the cull check (stock transient vertical bounds
- * 08 2A shifted the body and set the off-screen $0800 flag).  The vertical
- * blocks are clockwise rotations of the horizontal stages. */
+ *   1 W: horizontal mirror (swap cells + 0x40 H-flip on each cell) */
 typedef struct {
     const uint16_t (*steps)[4];
     bool swap_cells;
     uint8_t trailer[5];
 } SrCorpsePose;
 
-static const SrCorpsePose s_massive_orc_poses[4] = {
+static const SrCorpsePose s_massive_orc_poses[2] = {
     { s_massive_orc_corpse_steps,  false, { 0x22, 0x0E, 0x12, 0x00, 0x00 } }, /* E */
     { s_massive_orc_corpse_steps,  true,  { 0x22, 0x0E, 0x12, 0x40, 0x40 } }, /* W */
-    { s_massive_orc_corpse_vsteps, false, { 0x12, 0x1E, 0x21, 0x00, 0x00 } }, /* S */
-    { s_massive_orc_corpse_vsteps, true,  { 0x12, 0x1E, 0x21, 0x80, 0x80 } }, /* N */
 };
 
-/* Facing directions 0..7: 0=SE, 1=S, 2=SW, 3=W, 4=NW, 5=N, 6=NE, 7=E. */
+/* Facing directions 0..7: 0=SE, 1=S, 2=SW, 3=W, 4=NW, 5=N, 6=NE, 7=E.
+ * Match the stock generic-corpse grouping: dirs 1-4 use W, dirs 5,6,7,0 use E.
+ * This keeps S/N-facing bodies horizontal instead of vertical. */
 static const uint8_t s_massive_orc_dir_pose[8] = {
-    0, 2, 1, 1, 1, 3, 0, 0
+    0, 1, 1, 1, 1, 0, 0, 0
 };
 
 /* Rewrite the shared 14-byte piece-list slot so it selects the tile strips
@@ -1155,7 +1151,7 @@ static const uint8_t s_massive_orc_dir_pose[8] = {
  * corpses facing different directions render independently. */
 static void sr_corpse_set_piece_pose(int pose, int step) {
     if (pose < 0) pose = 0;
-    if (pose > 3) pose = 3;
+    if (pose > 1) pose = 1;
     if (step < 0) step = 0;
     if (step > 11) step = 11;
     if (pose == s_corpse_piece_pose && step == s_corpse_piece_step) return;
