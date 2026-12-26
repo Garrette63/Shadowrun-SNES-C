@@ -39,6 +39,13 @@
  * Tile words use the engine 0x8E+low6 bank calculation: $AD->$8D, $AA->$8A,
  * $95->$95, $91->$91.  The old $94:9D80..9E40 tile patch is gone.
  *
+ * The normal Massive Orc death sparkle (kind $009E, frame 0, script $015E) is
+ * recolored to blood only when matched to a recent custom orc corpse: the
+ * runtime forces the marked object's palette key field $1264 to unused key
+ * $45, and this installer patches key $45's in-memory palette row at file
+ * 0x6FA6C ($8D:FA6C) with s_massive_orc_blood_palette.  Unmarked kind-$009E
+ * effects keep their stock palette key $02.
+ *
  * The blood-pool actor (type $1936) is redirected at runtime to frame 0
  * and its original frame-1 extent/z values are restored in object state.
  */
@@ -226,6 +233,21 @@ static const uint16_t s_massive_orc_corpse_fsteps[12][4] = {
     { 0xF387u, 0xF707u, 0xB283u, 0xB2C3u },
     { 0xF387u, 0xF707u, 0xB203u, 0xB243u },
     { 0xD71Fu, 0x80DCu, 0xB203u, 0xB243u },
+};
+
+/* Blood palette for the Massive Orc death sparkle effect (kind $009E).
+ * Key $45 is not referenced by any sprite frame header (all stock frame keys
+ * end at $44), but it is inside the palette allocator's reset map (which
+ * covers keys 0..$45).  Its palette row lives at $8D:F1CC + $45*32 = file
+ * $6FA6C and stays inside bank $8D (30 bytes through $6FA8A).  The installer
+ * overwrites that in-memory ROM row so the marked sparkle object's palette key
+ * $45 resolves to a blood-red ramp while all unmarked effects keep key $02. */
+#define SR_CORPSE_BLOOD_PALETTE_KEY          0x45u
+#define SR_CORPSE_BLOOD_PALETTE_FILE_OFFSET  0x6FA6Cu
+static const uint16_t s_massive_orc_blood_palette[15] = {
+    0x531Fu, 0x044Au, 0x0890u, 0x0023u, 0x0428u,
+    0x1118u, 0x0423u, 0x0C6Au, 0x14AFu, 0x2112u,
+    0x10BFu, 0x0424u, 0x084Cu, 0x29DCu, 0x0C76u,
 };
 
 /* Kind $0099 frame 1 replacement (208 bytes):

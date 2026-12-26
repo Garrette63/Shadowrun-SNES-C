@@ -299,7 +299,13 @@ created `extracted_data/` with its ROM bank files.
   header uses the stock lying-corpse bounds (zero x/y extents and zero z
   offset) and the piece-list trailer keeps lying-corpse screen bounds, so the
   corpse sits on the floor and is culled/flagged as a decal exactly like the
-  stock corpse animation.
+  stock corpse animation. The death sparkle effect (kind `$009E` / script
+  `$015E`) that follows a Massive Orc death is matched to the recent custom
+  corpse via a short-lived pending-coordinate ring and recolored per object by
+  forcing its palette key field `$1264+slot` to unused key `$45`; the installer
+  paints palette row `$8D:FA6C` ($8D:F1CC + $45*32) with a blood-red ramp.
+  Sparkles from other deaths have no pending ORC corpse match and keep the
+  stock key `$02` palette.
   The stock generic corpse frames 0/2, animated blood-pool frame-1 behaviour
   and `$00A1` damage numbers remain unchanged. The full art/palette/placement
   workflow for adding another enemy's corpse is documented in

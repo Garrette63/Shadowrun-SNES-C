@@ -426,6 +426,49 @@ to that variant's piece-list slot. The current frame-1 slot and `$9B:9BC0`
 slot hold the Massive Orc art; a second simultaneous variant needs its own
 frame record and piece-list slot.
 
+### 2.8.1 Blood-recolored death sparkle (only with the custom corpse)
+
+A real Massive Orc death (triggered through `$80:8691`) produces three spawns
+on `saves/slot_03.state`:
+
+1. damage number kind `$00A1` / script `$010F`;
+2. the corpse kind `$0099` / script `$0090`;
+3. about 15 frames later, a sparkle effect kind `$009E` frame 0 / script
+   `$015E` at the victim's position (about 1 x / 4 y units away).
+
+The `$009E` frame header uses palette key `$02` and its one-frame sparkle art
+uses palette indices `7, 8, 11, 13, 15`. To make only the Massive Orc death
+sparkle read as blood:
+
+- **Associate the sparkle with the recent custom corpse.** When the spawn
+  wrapper recognizes a mapped ORC corpse variant, it records the victim's
+  world coordinates in a small pending ring (`s_corpse_blood_pending`, 4
+  entries, 90-frame lifetime). When a kind `$009E` / script `$015E` spawn
+  happens within 16 units in x/y/z of a pending ORC corpse coordinate, the
+  new object slot is added to `s_corpse_blood_effects` and the pending entry
+  is consumed. Other enemy deaths have no ORC pending entry, so their
+  sparkles are unchanged; object slots are cleared from the ring when reused
+  or when their kind no longer equals `$009E`.
+- **Recolor per object via the palette key field.** The frame header's byte 2
+  is copied into object field `$1264+slot`; the projection routine at
+  `$80:B1DB` passes that key to the palette allocator (`$80:AA97`). For marked
+  sparkle slots, the native tick and `sr_corpse_project_wrapper()` force
+  `$1264+slot = $45`, so only that object allocates palette row key `$45`.
+  Key `$45` is unused by every stock frame header (frame keys end at `$44`)
+  but is still inside the allocator's reset map (keys `0..$45`).
+- **Install a blood palette row at key `$45`.** The palette table base is
+  `$8D:F1CC`; key `$45` is at `$8D:F1CC + $45*32 = $8D:FA6C` (file offset
+  `0x6FA6C`, 30 bytes through `0x6FA8A`, safely inside bank `$8D`).
+  `sr_corpse_art_install()` overwrites that in-memory ROM row with
+  `s_massive_orc_blood_palette[15]`, a dark-maroon-to-bright-red ramp: the
+  dark indices `7/8/13` become deep blood reds, index `15` becomes vivid blood
+  red, and the bright highlight index `11` becomes arterial red. The stock
+  key-`$02` sparkle palette row is not modified.
+
+This keeps the shape/animation of the stock death sparkle while changing only
+the matched Massive Orc effect to blood colors. Other `$009E` spawns remain on
+key `$02` and their original palette.
+
 ### 2.9 Verification checklist
 
 For the Massive Orc implementation, the following was verified:
@@ -458,10 +501,18 @@ For the Massive Orc implementation, the following was verified:
    W-down; live deaths advance `s_corpse_face_rng` on every spawn so the 50/50
    roll varies. No direction produces a vertical body. All poses finish with
    `$141C = $0001` and `$1474 = $0004`.
-6. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
+6. **Blood sparkle check**: a lethal `$80:8691` hit on the saved Massive Orc
+   (`saves/slot_03.state`) spawns `$00A1` damage number, `$0099` corpse, then
+   `$009E`/`$015E` sparkle at the victim's coordinates. The sparkle object's
+   `$1264` palette key becomes `$0045`; its OAM attribute selects the newly
+   allocated CGRAM row whose 15 colors equal `s_massive_orc_blood_palette`;
+   a probe screenshot shows the sparkle as a red blood burst. A standalone
+   `$009E`/`$015E` spawn with no pending ORC corpse keeps `$1264 = $0002` and
+   the stock key-`$02` palette (key-`$02` CGRAM row remains untouched).
+7. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
-7. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
+8. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
    scenarios (`5800/5800`, `3000/3000`, `2400/2400`, `10000/10000`,
    `14000/14000`, fallback `0`).
 
@@ -470,7 +521,11 @@ Reusable probe checks:
 - spawn with `func_table_call_jsr($80A7C2)` (`kind=$0099`, x=slot for script
   `$0090` or x=X for script `$0152`, y, z, script);
 - dump object fields `$1054`, `$10AC`, `$120C`, `$141C`, `$1474`, `$3F5C`;
-- dump OAM shadow at WRAM `$3CE4` and inspect tile/attr bytes;
+- dump OAM shadow at WRAM `$3CE4` and inspect tile/attr bytes (OBJ palette
+  row is `(attr >> 1) & 7` in this engine's OAM attribute encoding);
+- trigger real deaths with the shared damage routine `$80:8691` (X = victim
+  slot, 16-bit A = damage, Y = `$FFFF`, DP scratch at 0) and log `$80:A7C2`
+  spawn calls to see the damage number, corpse, and `$009E` sparkle order;
 - search VRAM ($0000..$FFFF) for the expected 64-byte tile block patterns;
   distinguish face-up (blocks 0-15) from face-down (blocks 16-31), skipping
   all-zero blocks because they match everywhere;
@@ -538,4 +593,14 @@ Reusable probe checks:
     not replace the full vertical roll used for the face-down variant. Apply
     the vertical flip plus `8 -> 3`, `9 -> 4` remap to every stage so the
     face-down animation matches the face-up glitch cycle.
+17. **The palette allocator's key map only covers keys `0..$45`; stock frames
+    use `0..$44`.** Do not choose a palette key above `$45` for per-object
+    recolors: `$80:AA97` indexes a reset map at `$1802 + key*2`, and a key
+    above `$45` reads uninitialized WRAM. Key `$45` is the safe unused slot and
+    its ROM palette row `$8D:FA6C` lies inside bank `$8D`.
+18. **The engine's OAM attribute palette row is `(attr >> 1) & 7`, not
+    `attr & 7`.** For the corpse key-`$06` row the OAM attr is `0x24` (row 2);
+    for the blood sparkle key-`$45` row it is `0x22` (row 1). Always verify the
+    live CGRAM row using `(attr >> 1) & 7` so you do not compare the wrong
+    palette row.
 
