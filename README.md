@@ -249,6 +249,31 @@ created `extracted_data/` with its ROM bank files.
   picture (under the menu/FPS/OSD overlays), is not baked into framebuffer
   screenshots, and headless/scripted verification runs are unaffected.
 
+  **Per-actor corpse variants**: the floating damage-number object is
+  `$00A1` / script `$010F` and is deliberately left untouched. The generic
+  lying corpse is object kind `$0099` frame 2, spawned with script `$0152` by
+  the `$02D1` death path (used by Massive Orc actor types `$0930`/`$0953` and
+  a few other enemies); script `$0090` uses the same kind's frame 0 for the
+  small blood pool. The native layer classifies enemy actor types from the
+  actor definition table at `$8D:B031` and maps them in `s_corpse_defs[]` in
+  `tools/shadowrun_native.c`. It wraps object spawn (`$80:A7C2`) and image-set
+  (`$80:D12C`) commands to record the spawned corpse slot's variant and select
+  its frame: stock generic frame 2 for ordinary enemies, custom frame 1 for
+  all 25 stock-sprite kind `$000A` (Massive Orc) actor types. Variants are
+  exposed through `sr_corpse_variant_for_slot` /
+  `sr_corpse_variant_for_actor_type`.
+
+  **Massive Orc corpse artwork**: a 32×32 lying Massive Orc corpse derived
+  from the real Massive Orc enemy sprite (pink skin, green armor/bracers and
+  brown boots, laid on its side and slightly thickened) lives in
+  `tools/shadowrun_corpse_art.h`. `sr_corpse_art_install()` patches only the
+  loaded in-memory ROM copy (never the ROM file on disk): it replaces the
+  unused kind `$0099` frame 1 header at `$8C:CAA4`, writes the piece list into
+  an old unused `$9B:9BC0` slot, and fills four 64-byte tile blocks at
+  `$94:9D80..$9E40` that no live sprite piece list references. The stock
+  generic corpse frame 2, blood-pool frame 0 and `$00A1` damage numbers remain
+  unchanged.
+
   **Shaders** are available from **Options → Shader** (persisted as
   `shader=<file>` / `shader=none` in `smk_config.ini`). The drop-down lists GLSL
   shaders from the `shaders/` folder in the game directory (working directory or
