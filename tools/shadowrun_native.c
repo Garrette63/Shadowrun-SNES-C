@@ -366,6 +366,7 @@ extern void gen_808CCF(void) __attribute__((weak));
 extern void gen_80A7C2(void) __attribute__((weak));
 extern void gen_80A912(void) __attribute__((weak));
 extern void gen_80AA3C(void) __attribute__((weak));
+extern void gen_80ABBC(void) __attribute__((weak));
 
 #define SR_SLIME_KIND              0x0069u
 #define SR_SLIME_HURTABLE_FLAG     0x2000u
@@ -432,9 +433,10 @@ extern void gen_80AA3C(void) __attribute__((weak));
  * frames 0/2 for ordinary enemies, or the custom Massive Orc corpse frame 1
  * for all stock-sprite kind $000A/$0061 (Massive Orc) actor types.  The art
  * installer repurposes kind $0099 frame 1 (the animated blood-pool frame) as
- * the custom animated Massive Orc corpse: its twelve-step stock death
- * animation plays per direction and settles into the custom Massive Orc
- * artwork.  The one stock user of frame 1 (actor type $1936 / script $0282)
+ * the custom animated Massive Orc corpse: every step of the twelve-step
+ * death-remains timing shows the glowing/static-settling orc artwork, ending
+ * on the clean orc corpse.  The one stock user of frame 1 (actor type $1936 /
+ * script $0282)
  * is redirected to frame 0, whose animation tables are identical, with its
  * original frame-1 extent/z header values restored on the object. */
 #define SR_CORPSE_SLOTS             0x58u
@@ -594,6 +596,8 @@ _Static_assert(SR_CORPSE_COUNT <= 255u,
 /* Runtime only: variant id (1-based index into s_corpse_defs) for each
  * even object slot; 0 means "not a mapped corpse". */
 static uint8_t s_corpse_variants[SR_CORPSE_SLOTS / 2u];
+/* Animation step currently written into the shared piece-list slot. */
+static int s_corpse_piece_step = -1;
 
 static const SrCorpseDef *sr_corpse_def(uint16_t actor_type) {
     for (uint32_t i = 0; i < SR_CORPSE_COUNT; i++) {
@@ -1072,6 +1076,54 @@ static void sr_corpse_tick(uint8_t *w) {
     }
 }
 
+/* Rewrite the shared piece-list slot so it selects the tile strips for
+ * one animation step.  The count and trailer never change, so projection and
+ * culling keep seeing the stock lying-corpse bounds while the draw routine
+ * queues different tile blocks for each orc animation frame. */
+static void sr_corpse_set_piece_step(int step) {
+    if (step < 0) step = 0;
+    if (step > 11) step = 11;
+    if (step == s_corpse_piece_step) return;
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn || !sn->cart || !sn->cart->rom) return;
+    if ((uint32_t)SR_CORPSE_ART_PIECES_OFFSET + 9u > sn->cart->romSize) return;
+    uint8_t *p = sn->cart->rom + SR_CORPSE_ART_PIECES_OFFSET;
+    const uint16_t *words = s_massive_orc_corpse_steps[step];
+    p[0] = 0x02u;
+    for (int i = 0; i < 4; i++) {
+        p[1 + 2 * i] = (uint8_t)(words[i] & 0xFFu);
+        p[2 + 2 * i] = (uint8_t)(words[i] >> 8);
+    }
+    s_corpse_piece_step = step;
+}
+
+/* Per-object animation wrapper.  The field loop calls $80:ABBC every frame
+ * with X = object slot, and on each animation tick it reads the frame-word
+ * offset from $120C, queues that step's piece-list strips for upload, then
+ * advances $120C by two.  Before calling the original routine, select the
+ * matching orc art stage for a Massive Orc corpse from $120C; because each
+ * step's tile blocks are distinct static ROM data, multiple corpses at
+ * different steps can queue their own strips in the same frame. */
+static void sr_corpse_anim_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    uint16_t slot = g_cpu.X;
+    if (w && slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
+        uint8_t variant = s_corpse_variants[slot >> 1];
+        if (variant != 0u && variant <= SR_CORPSE_COUNT &&
+            s_corpse_defs[variant - 1u].corpse_frame ==
+                SR_CORPSE_MASSIVE_ORC_FRAME &&
+            sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) == SR_CORPSE_KIND &&
+            (sr_wram_rd16(w, 0x1054u + slot) & 0x7FFFu) ==
+                SR_CORPSE_MASSIVE_ORC_FRAME) {
+            uint16_t off = sr_wram_rd16(w, 0x120Cu + slot);
+            int step = (off >= 0x08u) ? (((int)off - 0x08) >> 1) : 0;
+            if (step > 11) step = 11;
+            sr_corpse_set_piece_step(step);
+        }
+    }
+    if (gen_80ABBC) gen_80ABBC();
+}
+
 /* Slimey Toxic Wastes (actor kind $69) normally reject all damage: their
  * scripts set actor flag word $1474 to $0140, omitting the $2000 hurtable
  * bit checked by the shared damage routine at $808691.  Only spell damage
@@ -1183,15 +1235,12 @@ static void sr_corpse_art_install(void) {
                  s_massive_orc_corpse_frame, sizeof(s_massive_orc_corpse_frame));
     SR_ROM_PATCH(SR_CORPSE_ART_PIECES_OFFSET,
                  s_massive_orc_corpse_pieces, sizeof(s_massive_orc_corpse_pieces));
-    SR_ROM_PATCH(SR_CORPSE_ART_TILE0_OFFSET,
-                 s_massive_orc_corpse_tiles + 0u, 64u);
-    SR_ROM_PATCH(SR_CORPSE_ART_TILE1_OFFSET,
-                 s_massive_orc_corpse_tiles + 64u, 64u);
-    SR_ROM_PATCH(SR_CORPSE_ART_TILE4_OFFSET,
-                 s_massive_orc_corpse_tiles + 256u, 64u);
-    SR_ROM_PATCH(SR_CORPSE_ART_TILE5_OFFSET,
-                 s_massive_orc_corpse_tiles + 320u, 64u);
+    for (uint32_t i = 0; i < SR_CORPSE_ART_BLOCK_COUNT; i++) {
+        SR_ROM_PATCH(s_massive_orc_corpse_block_offsets[i],
+                     s_massive_orc_corpse_tiles + i * 64u, 64u);
+    }
 #undef SR_ROM_PATCH
+    s_corpse_piece_step = -1;
 }
 
 void sr_native_register(void) {
@@ -1221,6 +1270,7 @@ void sr_native_register(void) {
     if (gen_808CCF) func_table_register(0x808CCFu, sr_spell_target_wrapper);
     if (gen_80A7C2) func_table_register(0x80A7C2u, sr_corpse_spawn_wrapper);
     if (gen_80D12C) func_table_register(0x80D12Cu, sr_corpse_frame_wrapper);
+    if (gen_80ABBC) func_table_register(0x80ABBCu, sr_corpse_anim_wrapper);
     if (sr_mouse_register) sr_mouse_register();
 }
 

@@ -268,21 +268,25 @@ created `extracted_data/` with its ROM bank files.
   exposed through `sr_corpse_variant_for_slot` /
   `sr_corpse_variant_for_actor_type`.
 
-  **Massive Orc corpse artwork**: a 32×32 lying Massive Orc corpse derived
-  from the real Massive Orc enemy sprite (pink skin, green armor/bracers and
-  brown boots, laid on its side and slightly thickened) lives in
+  **Massive Orc corpse artwork**: a 32×16 lying Massive Orc corpse derived
+  from the real Massive Orc enemy sprite lives in
   `tools/shadowrun_corpse_art.h`. `sr_corpse_art_install()` patches only the
   loaded in-memory ROM copy (never the ROM file on disk): it replaces the
-  208-byte kind `$0099` frame 1 record at `$8C:CAA4` with the twelve-step stock
-  death-remains animation sequence per facing direction, substituting the
-  custom Massive Orc piece list as the final resting step; writes the piece
-  list into an old unused `$9B:9BC0` slot; and fills four 64-byte tile blocks
-  at `$94:9D80..$9E40` that no live sprite piece list references. The frame
-  header uses the stock lying-corpse bounds (zero x/y extents and zero z
-  offset) and the piece-list trailer keeps lying-corpse screen bounds, so the
-  corpse sits on the floor and is culled/flagged as a decal exactly like the
-  stock corpse animation. The stock generic corpse frames 0/2, animated
-  blood-pool frame-1 behaviour and `$00A1` damage numbers remain unchanged.
+  208-byte kind `$0099` frame 1 record at `$8C:CAA4` with a twelve-step
+  animated orc corpse whose shared piece-list slot at `$9B:9BC0` is rewritten
+  per object per animation step by a `$80:ABBC` animation wrapper. Every animation
+  step shows the orc corpse (four crispness stages per half: clean, light,
+  medium and heavy static) stepping through a glitch-settle cycle that ends on
+  the clean resting orc corpse, keeping the stock `1C 0C` timing. The sixteen
+  64-byte tile blocks for the four left/right cell stages live in zero-filled
+  padding gaps (`$8D:EC80..EF40`, `$8D:D600..D680`, `$8A:8080`), so the old
+  `$94:9D80..$9E40` overwrite is gone and the stock tiles there are left
+  intact. The frame header uses the stock lying-corpse bounds (zero x/y
+  extents and zero z offset) and the piece-list trailer keeps lying-corpse
+  screen bounds, so the corpse sits on the floor and is culled/flagged as a
+  decal exactly like the stock corpse animation. The stock generic corpse
+  frames 0/2, animated blood-pool frame-1 behaviour and `$00A1` damage
+  numbers remain unchanged.
 
   **Shaders** are available from **Options → Shader** (persisted as
   `shader=<file>` / `shader=none` in `smk_config.ini`). The drop-down lists GLSL
