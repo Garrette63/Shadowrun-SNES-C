@@ -6,6 +6,7 @@
 #include <snesrecomp/cpu_ops.h>
 #include "snes.h"
 #include "shadowrun_corpse_art.h"
+#include "shadowrun_enemy_corpse_art.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -415,6 +416,21 @@ extern void gen_80B1DB(void) __attribute__((weak));
 #define SR_WEAPON_KIND_HEAVY        0u
 #define SR_WEAPON_KIND_AUTO         1u
 
+/* Bulletproof Vest shop fix.
+ *
+ * The map-380 gun-case wrapper ($0C9) sells the Bulletproof Vest (item actor
+ * type $18A3).  Each item actor type has a 5-byte state record in WRAM whose
+ * address is the 16-bit word at actor-def entry offset 1 ($8D:B032[type]);
+ * for $18A3 that record is $7E:381E.  New-game initialization sets record+1
+ * bit 0, the out-of-stock flag tested by shop script $28C (command $BA,
+ * $80:CAFB).  The other five initially out-of-stock map-380 items have event
+ * scripts that clear the bit with command $4B, but none clears it for the
+ * Bulletproof Vest, so its case would otherwise always say "Out of stock:".
+ * Keep bit 0 clear so the vest can be bought at any time. */
+#define SR_BULLETPROOF_ACTOR_TYPE   0x18A3u
+#define SR_ITEM_OUT_OF_STOCK_OFF    1u
+#define SR_ITEM_OUT_OF_STOCK_BIT    0x01u
+
 /* Per-actor-type corpse variants.
  *
  * Enemy deaths that leave a body do not use the $00A1 damage-number object.
@@ -429,22 +445,26 @@ extern void gen_80B1DB(void) __attribute__((weak));
  *
  * The actor definition table at $8D:B031 (7-byte entries at $8D:B031 + actor
  * type: flags, record pointer, stock sprite kind, actor script) identifies
- * actor types.  The table below maps each actor type to a corpse variant and
- * the kind $0099 frame that variant should use: the stock generic corpse
- * frames 0/2 for ordinary enemies, or the custom Massive Orc corpse frame 1
- * for all stock-sprite kind $000A/$0061 (Massive Orc) actor types.  The art
- * installer repurposes kind $0099 frame 1 (the animated blood-pool frame) as
- * the custom animated Massive Orc corpse: every step of the twelve-step
- * death-remains timing shows the glowing/static-settling orc artwork, ending
- * on the clean orc corpse.  The one stock user of frame 1 (actor type $1936 /
- * script $0282)
- * is redirected to frame 0, whose animation tables are identical, with its
- * original frame-1 extent/z header values restored on the object. */
+ * actor types.  The table below is a precomputed fast path for common enemy
+ * actor types; any other actor type is resolved dynamically from the actor
+ * definition table so every enemy that leaves a body gets custom art.  Every
+ * mapped enemy uses the custom animated frame 1: the hand-authored Massive
+ * Orc art for sprite kinds $000A/$0061/$00D4, and generated lying corpse art
+ * for all other valid enemy sprite kinds (see shadowrun_enemy_corpse_art.h).
+ * Each actor kind selects its living enemy palette key and its front/back
+ * sprite-derived art set at runtime.  The art installer repurposes kind $0099
+ * frame 1 (the animated blood-pool frame) as the custom animated corpse:
+ * every step of the twelve-step death-remains timing shows the enemy corpse
+ * settling from heavy static to the clean resting body.  The one stock user
+ * of frame 1 (actor type $1936 / script $0282) is redirected to frame 0,
+ * whose animation tables are identical, with its original frame-1 extent/z
+ * header values restored on the object. */
 #define SR_CORPSE_SLOTS             0x58u
 #define SR_CORPSE_KIND              0x0099u
 #define SR_CORPSE_BLOOD_POOL_FRAME  1u
+#define SR_CORPSE_CUSTOM_FRAME      1u
 #define SR_CORPSE_GENERIC_FRAME     2u
-#define SR_CORPSE_MASSIVE_ORC_FRAME SR_CORPSE_BLOOD_POOL_FRAME
+#define SR_CORPSE_MASSIVE_ORC_FRAME SR_CORPSE_CUSTOM_FRAME
 #define SR_BLOOD_POOL_ACTOR_TYPE    0x1936u
 #define SR_GENERIC_CORPSE_SCRIPT    0x0152u
 #define SR_BLOOD_POOL_SCRIPT        0x0090u
@@ -457,36 +477,36 @@ typedef struct {
 
 static const SrCorpseDef s_corpse_defs[] = {
     /* humanoid sprite kind $0000 (8 actor types) */
-    { 0x0D19u, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $231 */
-    { 0x0D5Fu, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $031 */
-    { 0x0D6Du, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $031 */
-    { 0x0DC1u, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $031 */
-    { 0x0E77u, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $07C */
-    { 0x0E7Eu, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $302 */
-    { 0x0F11u, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $000 */
-    { 0x0FC7u, 0x0000u, SR_CORPSE_GENERIC_FRAME },  /* script $031 */
+    { 0x0D19u, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $231 */
+    { 0x0D5Fu, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $031 */
+    { 0x0D6Du, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $031 */
+    { 0x0DC1u, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $031 */
+    { 0x0E77u, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $07C */
+    { 0x0E7Eu, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $302 */
+    { 0x0F11u, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $000 */
+    { 0x0FC7u, 0x0000u, SR_CORPSE_CUSTOM_FRAME },  /* script $031 */
     /* humanoid sprite kind $0006 (4 actor types) */
-    { 0x05A2u, 0x0006u, SR_CORPSE_GENERIC_FRAME },  /* script $2F3 */
-    { 0x05A9u, 0x0006u, SR_CORPSE_GENERIC_FRAME },  /* script $2DA */
-    { 0x05E1u, 0x0006u, SR_CORPSE_GENERIC_FRAME },  /* script $2F4 */
-    { 0x05EFu, 0x0006u, SR_CORPSE_GENERIC_FRAME },  /* script $2FC */
+    { 0x05A2u, 0x0006u, SR_CORPSE_CUSTOM_FRAME },  /* script $2F3 */
+    { 0x05A9u, 0x0006u, SR_CORPSE_CUSTOM_FRAME },  /* script $2DA */
+    { 0x05E1u, 0x0006u, SR_CORPSE_CUSTOM_FRAME },  /* script $2F4 */
+    { 0x05EFu, 0x0006u, SR_CORPSE_CUSTOM_FRAME },  /* script $2FC */
     /* humanoid sprite kind $000E (1 actor types) */
-    { 0x0BADu, 0x000Eu, SR_CORPSE_GENERIC_FRAME },  /* script $031 */
+    { 0x0BADu, 0x000Eu, SR_CORPSE_CUSTOM_FRAME },  /* script $031 */
     /* humanoid sprite kind $0016 (1 actor types) */
-    { 0x1C0Eu, 0x0016u, SR_CORPSE_GENERIC_FRAME },  /* script $2E1 */
+    { 0x1C0Eu, 0x0016u, SR_CORPSE_CUSTOM_FRAME },  /* script $2E1 */
     /* humanoid sprite kind $0058 (12 actor types) */
-    { 0x01B2u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1AE */
-    { 0x01B9u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $173 */
-    { 0x01C0u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1AF */
-    { 0x01C7u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $17B */
-    { 0x01D5u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $202 */
-    { 0x01E3u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1B9 */
-    { 0x01EAu, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $176 */
-    { 0x01F8u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $178 */
-    { 0x01FFu, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $17C */
-    { 0x0206u, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $17E */
-    { 0x020Du, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1AA */
-    { 0x021Bu, 0x0058u, SR_CORPSE_GENERIC_FRAME },  /* script $1D8 */
+    { 0x01B2u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $1AE */
+    { 0x01B9u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $173 */
+    { 0x01C0u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $1AF */
+    { 0x01C7u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $17B */
+    { 0x01D5u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $202 */
+    { 0x01E3u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $1B9 */
+    { 0x01EAu, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $176 */
+    { 0x01F8u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $178 */
+    { 0x01FFu, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $17C */
+    { 0x0206u, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $17E */
+    { 0x020Du, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $1AA */
+    { 0x021Bu, 0x0058u, SR_CORPSE_CUSTOM_FRAME },  /* script $1D8 */
     /* Massive Orc sprite kind $0061 (23 actor types) */
     { 0x1308u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D1 */
     { 0x130Fu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2D6 */
@@ -512,56 +532,56 @@ static const SrCorpseDef s_corpse_defs[] = {
     { 0x139Bu, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $32C */
     { 0x48B5u, 0x0061u, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $E800 */
     /* humanoid sprite kind $0064 (1 actor types) */
-    { 0x064Au, 0x0064u, SR_CORPSE_GENERIC_FRAME },  /* script $072 */
+    { 0x064Au, 0x0064u, SR_CORPSE_CUSTOM_FRAME },  /* script $072 */
     /* humanoid sprite kind $0066 (2 actor types) */
-    { 0x03D4u, 0x0066u, SR_CORPSE_GENERIC_FRAME },  /* script $238 */
-    { 0x03DBu, 0x0066u, SR_CORPSE_GENERIC_FRAME },  /* script $238 */
+    { 0x03D4u, 0x0066u, SR_CORPSE_CUSTOM_FRAME },  /* script $238 */
+    { 0x03DBu, 0x0066u, SR_CORPSE_CUSTOM_FRAME },  /* script $238 */
     /* humanoid sprite kind $006F (13 actor types) */
-    { 0x03F7u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $2FF */
-    { 0x03FEu, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
-    { 0x0421u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $23C */
-    { 0x0428u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
-    { 0x042Fu, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $108 */
-    { 0x0436u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
-    { 0x0444u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
-    { 0x044Bu, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
-    { 0x0452u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $308 */
-    { 0x0459u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $23C */
-    { 0x0460u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
-    { 0x0467u, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $30D */
-    { 0x046Eu, 0x006Fu, SR_CORPSE_GENERIC_FRAME },  /* script $31A */
+    { 0x03F7u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $2FF */
+    { 0x03FEu, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
+    { 0x0421u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $23C */
+    { 0x0428u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
+    { 0x042Fu, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $108 */
+    { 0x0436u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
+    { 0x0444u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
+    { 0x044Bu, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
+    { 0x0452u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $308 */
+    { 0x0459u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $23C */
+    { 0x0460u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
+    { 0x0467u, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $30D */
+    { 0x046Eu, 0x006Fu, SR_CORPSE_CUSTOM_FRAME },  /* script $31A */
     /* humanoid sprite kind $0070 (5 actor types) */
-    { 0x0405u, 0x0070u, SR_CORPSE_GENERIC_FRAME },  /* script $0DD */
-    { 0x040Cu, 0x0070u, SR_CORPSE_GENERIC_FRAME },  /* script $0DD */
-    { 0x0413u, 0x0070u, SR_CORPSE_GENERIC_FRAME },  /* script $0DD */
-    { 0x041Au, 0x0070u, SR_CORPSE_GENERIC_FRAME },  /* script $0DE */
-    { 0x04A6u, 0x0070u, SR_CORPSE_GENERIC_FRAME },  /* script $0DD */
+    { 0x0405u, 0x0070u, SR_CORPSE_CUSTOM_FRAME },  /* script $0DD */
+    { 0x040Cu, 0x0070u, SR_CORPSE_CUSTOM_FRAME },  /* script $0DD */
+    { 0x0413u, 0x0070u, SR_CORPSE_CUSTOM_FRAME },  /* script $0DD */
+    { 0x041Au, 0x0070u, SR_CORPSE_CUSTOM_FRAME },  /* script $0DE */
+    { 0x04A6u, 0x0070u, SR_CORPSE_CUSTOM_FRAME },  /* script $0DD */
     /* humanoid sprite kind $0071 (1 actor types) */
-    { 0x04B4u, 0x0071u, SR_CORPSE_GENERIC_FRAME },  /* script $38A */
+    { 0x04B4u, 0x0071u, SR_CORPSE_CUSTOM_FRAME },  /* script $38A */
     /* humanoid sprite kind $008B (1 actor types) */
-    { 0x03F0u, 0x008Bu, SR_CORPSE_GENERIC_FRAME },  /* script $0E5 */
+    { 0x03F0u, 0x008Bu, SR_CORPSE_CUSTOM_FRAME },  /* script $0E5 */
     /* humanoid sprite kind $008C (2 actor types) */
-    { 0x1474u, 0x008Cu, SR_CORPSE_GENERIC_FRAME },  /* script $19F */
-    { 0x147Bu, 0x008Cu, SR_CORPSE_GENERIC_FRAME },  /* script $19F */
+    { 0x1474u, 0x008Cu, SR_CORPSE_CUSTOM_FRAME },  /* script $19F */
+    { 0x147Bu, 0x008Cu, SR_CORPSE_CUSTOM_FRAME },  /* script $19F */
     /* humanoid sprite kind $0097 (2 actor types) */
-    { 0x0317u, 0x0097u, SR_CORPSE_GENERIC_FRAME },  /* script $09E */
-    { 0x031Eu, 0x0097u, SR_CORPSE_GENERIC_FRAME },  /* script $0C4 */
+    { 0x0317u, 0x0097u, SR_CORPSE_CUSTOM_FRAME },  /* script $09E */
+    { 0x031Eu, 0x0097u, SR_CORPSE_CUSTOM_FRAME },  /* script $0C4 */
     /* humanoid sprite kind $009D (2 actor types) */
-    { 0x0A6Bu, 0x009Du, SR_CORPSE_GENERIC_FRAME },  /* script $2A6 */
-    { 0x0ADBu, 0x009Du, SR_CORPSE_GENERIC_FRAME },  /* script $360 */
+    { 0x0A6Bu, 0x009Du, SR_CORPSE_CUSTOM_FRAME },  /* script $2A6 */
+    { 0x0ADBu, 0x009Du, SR_CORPSE_CUSTOM_FRAME },  /* script $360 */
     /* humanoid sprite kind $00AC (1 actor types) */
-    { 0x0B4Bu, 0x00ACu, SR_CORPSE_GENERIC_FRAME },  /* script $00E */
+    { 0x0B4Bu, 0x00ACu, SR_CORPSE_CUSTOM_FRAME },  /* script $00E */
     /* humanoid sprite kind $00D4 (1 actor types) */
-    { 0x023Eu, 0x00D4u, SR_CORPSE_GENERIC_FRAME },  /* script $1F9 */
+    { 0x023Eu, 0x00D4u, SR_CORPSE_CUSTOM_FRAME },  /* script $1F9 */
     /* humanoid sprite kind $0105 (1 actor types) */
-    { 0x0230u, 0x0105u, SR_CORPSE_GENERIC_FRAME },  /* script $21D */
+    { 0x0230u, 0x0105u, SR_CORPSE_CUSTOM_FRAME },  /* script $21D */
     /* humanoid sprite kind $0106 (1 actor types) */
-    { 0x146Du, 0x0106u, SR_CORPSE_GENERIC_FRAME },  /* script $15D */
+    { 0x146Du, 0x0106u, SR_CORPSE_CUSTOM_FRAME },  /* script $15D */
     /* humanoid sprite kind $0107 (2 actor types) */
-    { 0x0CBEu, 0x0107u, SR_CORPSE_GENERIC_FRAME },  /* script $384 */
-    { 0x0CC5u, 0x0107u, SR_CORPSE_GENERIC_FRAME },  /* script $025 */
+    { 0x0CBEu, 0x0107u, SR_CORPSE_CUSTOM_FRAME },  /* script $384 */
+    { 0x0CC5u, 0x0107u, SR_CORPSE_CUSTOM_FRAME },  /* script $025 */
     /* humanoid sprite kind $010D (1 actor types) */
-    { 0x15A8u, 0x010Du, SR_CORPSE_GENERIC_FRAME },  /* script $004 */
+    { 0x15A8u, 0x010Du, SR_CORPSE_CUSTOM_FRAME },  /* script $004 */
     /* Massive Orc sprite kind $000A (25 actor types) */
     { 0x08D5u, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $355 */
     { 0x08DCu, 0x000Au, SR_CORPSE_MASSIVE_ORC_FRAME },  /* script $2CE */
@@ -619,7 +639,9 @@ static bool sr_corpse_roll_face_down(uint16_t slot, uint16_t rawx,
     s_corpse_face_rng = x ? x : 0x9E3779B9u;
     return (x & 1u) != 0u;   /* 50/50 face-up vs face-down */
 }
-/* Pose and animation step currently written into the shared piece-list slot. */
+/* Art set, pose, and animation step currently written into the shared
+ * piece-list slot. */
+static int s_corpse_piece_art = -1;
 static int s_corpse_piece_pose = -1;
 static int s_corpse_piece_step = -1;
 
@@ -629,6 +651,91 @@ static const SrCorpseDef *sr_corpse_def(uint16_t actor_type) {
             return &s_corpse_defs[i];
     }
     return NULL;
+}
+
+/* Look up the generated corpse art set and living palette key for an enemy
+ * sprite kind.  Art set 0 is the hand-authored Massive Orc art; art sets
+ * 1..12 are generated from the living front/back sprites. */
+static const SrCorpseKindArt *sr_corpse_kind_art(uint16_t actor_kind) {
+    for (uint32_t i = 0; i < SR_CORPSE_KIND_ART_COUNT; i++) {
+        if (s_corpse_kind_art[i].actor_kind == actor_kind)
+            return &s_corpse_kind_art[i];
+    }
+    return NULL;
+}
+
+/* Read the stock sprite kind for any actor type from the actor definition
+ * table at $8D:B031 (7-byte entries; actor type is the byte offset). */
+static bool sr_corpse_actor_kind_from_rom(uint16_t actor_type,
+                                          uint16_t *kind_out) {
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn || !sn->cart || !sn->cart->rom || actor_type > 0x4FFFu)
+        return false;
+    uint32_t size = sn->cart->romSize;
+    uint32_t addr = 0xB031u + actor_type;
+    uint32_t bank = 0x8Du + (addr >> 16);
+    uint32_t off = (((bank & 0x7Fu) << 15) | (addr & 0x7FFFu)) &
+                   (size - 1u);
+    if (off + 5u > size) return false;
+    uint16_t kind = (uint16_t)(sn->cart->rom[off + 3u] |
+                               ((uint16_t)sn->cart->rom[off + 4u] << 8));
+    if (kind > 0x200u) return false;
+    if (kind_out) *kind_out = kind;
+    return true;
+}
+
+/* Resolve an actor type to its corpse art set.  The precomputed
+ * s_corpse_defs[] table is used first; any other actor type falls back to the
+ * actor definition table so every enemy that leaves a default body is covered. */
+static const SrCorpseKindArt *sr_corpse_art_for_actor_type(
+        uint16_t actor_type, uint16_t *kind_out) {
+    const SrCorpseDef *def = sr_corpse_def(actor_type);
+    uint16_t kind = 0;
+    if (def) {
+        kind = def->actor_kind;
+    } else if (!sr_corpse_actor_kind_from_rom(actor_type, &kind)) {
+        return NULL;
+    }
+    const SrCorpseKindArt *art = sr_corpse_kind_art(kind);
+    if (art && kind_out) *kind_out = kind;
+    return art;
+}
+
+/* Persist the corpse art selection in the object slot's record-pointer field
+ * ($13C4 + slot), which is unused for kind $0099 remains.  This keeps the
+ * art set, horizontal pose direction, and face variant across save-state
+ * loads and process restarts; the living palette key remains in the object's
+ * $1264 field.  Layout:
+ *   bit 15      magic
+ *   bit 14      face-down
+ *   bit 13      pose direction (0=E, 1=W)
+ *   bits 0-7    art set 0..255
+ */
+#define SR_CORPSE_META_ADDR 0x13C4u
+/* Facing directions 0..7: 0=SE, 1=S, 2=SW, 3=W, 4=NW, 5=N, 6=NE, 7=E.
+ * Match the stock generic-corpse grouping: dirs 1-4 use W, dirs 5,6,7,0 use E.
+ * This keeps S/N-facing bodies horizontal instead of vertical. */
+static const uint8_t s_massive_orc_dir_pose[8] = {
+    0, 1, 1, 1, 1, 0, 0, 0
+};
+
+static uint16_t sr_corpse_encode_meta(uint8_t art_set, uint8_t pose_dir,
+                                      bool face_down) {
+    return (uint16_t)(0x8000u |
+                      (face_down ? 0x4000u : 0u) |
+                      ((uint16_t)(pose_dir & 1u) << 13) |
+                      (uint16_t)art_set);
+}
+
+static bool sr_corpse_decode_meta(uint16_t meta, uint8_t *art_set,
+                                  uint8_t *pose_dir, bool *face_down) {
+    if ((meta & 0x8000u) == 0u) return false;
+    uint8_t decoded_art = (uint8_t)(meta & 0xFFu);
+    if (decoded_art > SR_ENEMY_CORPSE_ART_SET_COUNT) return false;
+    if (art_set) *art_set = decoded_art;
+    if (pose_dir) *pose_dir = (uint8_t)((meta >> 13) & 1u);
+    if (face_down) *face_down = (meta & 0x4000u) != 0u;
+    return true;
 }
 
 /* Public helpers for per-variant corpse graphics and for tests. */
@@ -987,6 +1094,38 @@ static void sr_assault_auto_tick(uint8_t *w) {
     }
 }
 
+/* Resolve the WRAM offset of an item actor type's 5-byte state record from
+ * the actor definition table at $8D:B031 (word at entry offset 1). */
+static uint32_t sr_item_state_record_from_rom(uint16_t actor_type) {
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn || !sn->cart || !sn->cart->rom || actor_type > 0x4FFFu)
+        return 0;
+    uint32_t size = sn->cart->romSize;
+    uint32_t addr = 0xB031u + (uint32_t)actor_type;
+    uint32_t bank = 0x8Du + (addr >> 16);
+    uint32_t off = (((bank & 0x7Fu) << 15) | (addr & 0x7FFFu)) &
+                   (size - 1u);
+    if (off + 3u > size) return 0;
+    return (uint32_t)sn->cart->rom[off + 1u] |
+           ((uint32_t)sn->cart->rom[off + 2u] << 8);
+}
+
+/* Keep the Bulletproof Vest's out-of-stock flag clear so the map-380 shop
+ * case can always sell it (see the SR_BULLETPROOF_* comment above). */
+static void sr_bulletproof_stock_tick(uint8_t *w) {
+    static bool resolved;
+    static uint32_t record;
+    if (!resolved) {
+        record = sr_item_state_record_from_rom(SR_BULLETPROOF_ACTOR_TYPE);
+        if (!record) return;
+        resolved = true;
+    }
+    uint32_t off = record + SR_ITEM_OUT_OF_STOCK_OFF;
+    if (off >= 0x20000u) return;
+    if (w[off] & SR_ITEM_OUT_OF_STOCK_BIT)
+        w[off] &= (uint8_t)~SR_ITEM_OUT_OF_STOCK_BIT;
+}
+
 /* Map a spawned death-remains object ($0099 / script $0152 or $0090) to its
  * victim's corpse variant.  We match the spawn coordinates against actor
  * slots (script $0152 runs after command $B8 cleared the actor's object kind,
@@ -1002,6 +1141,8 @@ static void sr_corpse_spawn_wrapper(void) {
     uint16_t variant = 0;
     uint16_t victim_dir = 0;
     bool have_victim_dir = false;
+    const SrCorpseKindArt *victim_art = NULL;
+    uint16_t victim_kind = 0;
 
     if (w) {
         spawn_kind = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
@@ -1020,8 +1161,12 @@ static void sr_corpse_spawn_wrapper(void) {
                 if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
                     uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
                     const SrCorpseDef *def = sr_corpse_def(type);
-                    if (def) {
-                        variant = (uint16_t)((def - s_corpse_defs) + 1u);
+                    const SrCorpseKindArt *art =
+                        sr_corpse_art_for_actor_type(type, &victim_kind);
+                    if (art) {
+                        if (def)
+                            variant = (uint16_t)((def - s_corpse_defs) + 1u);
+                        victim_art = art;
                         victim_dir = sr_wram_rd16(w, 0x11B4u + slot) & 7u;
                         have_victim_dir = true;
                     }
@@ -1029,34 +1174,49 @@ static void sr_corpse_spawn_wrapper(void) {
             } else {
                 uint16_t match_slot = 0xFFFFu;
                 const SrCorpseDef *match_def = NULL;
+                const SrCorpseKindArt *match_art = NULL;
+                uint16_t match_kind = 0;
                 uint16_t fallback_slot = 0xFFFFu;
                 const SrCorpseDef *fallback_def = NULL;
+                const SrCorpseKindArt *fallback_art = NULL;
+                uint16_t fallback_kind = 0;
                 for (uint16_t slot = 0; slot < SR_CORPSE_SLOTS; slot += 2u) {
                     uint16_t type = sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot);
+                    uint16_t kind = 0;
+                    const SrCorpseKindArt *art =
+                        sr_corpse_art_for_actor_type(type, &kind);
+                    if (!art) continue;
                     const SrCorpseDef *def = sr_corpse_def(type);
-                    if (!def) continue;
                     if ((sr_wram_rd16(w, SR_ACTOR_X + slot) >> 2) != rawx ||
                         (sr_wram_rd16(w, SR_ACTOR_Y + slot) >> 2) != rawy ||
                         (sr_wram_rd16(w, SR_ACTOR_Z + slot) >> 2) != rawz) continue;
                     /* Prefer the slot that still has the living sprite kind;
                      * stale same-coordinate slots can have a default dir 0. */
-                    if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) ==
-                        def->actor_kind) {
+                    if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) == kind) {
                         match_slot = slot;
                         match_def = def;
+                        match_art = art;
+                        match_kind = kind;
                         break;
                     }
                     if (fallback_slot == 0xFFFFu) {
                         fallback_slot = slot;
                         fallback_def = def;
+                        fallback_art = art;
+                        fallback_kind = kind;
                     }
                 }
                 if (match_slot == 0xFFFFu) {
                     match_slot = fallback_slot;
                     match_def = fallback_def;
+                    match_art = fallback_art;
+                    match_kind = fallback_kind;
                 }
                 if (match_slot != 0xFFFFu) {
-                    variant = (uint16_t)((match_def - s_corpse_defs) + 1u);
+                    if (match_def)
+                        variant = (uint16_t)((match_def - s_corpse_defs) + 1u);
+                    victim_art = match_art;
+                    victim_kind = match_kind;
                     victim_dir = sr_wram_rd16(w, 0x11B4u + match_slot) & 7u;
                     have_victim_dir = true;
                 }
@@ -1069,6 +1229,11 @@ static void sr_corpse_spawn_wrapper(void) {
     if (w) {
         uint16_t slot = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
         if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
+            if (!victim_art) {
+                /* Reused slot for a non-custom remains object (e.g. the
+                 * animated blood-pool actor): drop stale metadata. */
+                sr_wram_wr16(w, SR_CORPSE_META_ADDR + slot, 0u);
+            }
             s_corpse_variants[slot >> 1] =
                 (variant != 0u && variant <= 255u) ? (uint8_t)variant : 0;
             s_corpse_dirs[slot >> 1] =
@@ -1076,15 +1241,22 @@ static void sr_corpse_spawn_wrapper(void) {
             s_corpse_face_down[slot >> 1] = 0u;
             /* Script $0152 does not copy the victim's facing direction onto
              * the spawned remains; do it here for directional custom art. */
-            if (variant != 0u && variant <= SR_CORPSE_COUNT &&
-                s_corpse_defs[variant - 1u].corpse_frame ==
-                    SR_CORPSE_MASSIVE_ORC_FRAME) {
+            if (victim_art) {
                 if (have_victim_dir) {
                     sr_wram_wr16(w, 0x11B4u + slot, victim_dir & 7u);
                 }
                 s_corpse_face_down[slot >> 1] =
                     sr_corpse_roll_face_down(slot, rawx, rawy, rawz,
                                              victim_dir & 7u) ? 1u : 0u;
+                uint8_t dir = have_victim_dir
+                                  ? (uint8_t)(victim_dir & 7u)
+                                  : (uint8_t)(sr_wram_rd16(w, 0x11B4u + slot) & 7u);
+                uint8_t pose_dir = s_massive_orc_dir_pose[dir];
+                sr_wram_wr16(w, SR_CORPSE_META_ADDR + slot,
+                             sr_corpse_encode_meta(
+                                 victim_art->art_set, pose_dir,
+                                 s_corpse_face_down[slot >> 1] != 0u));
+                sr_wram_wr16(w, 0x1264u + slot, victim_art->palette_key);
             }
         }
     }
@@ -1092,7 +1264,7 @@ static void sr_corpse_spawn_wrapper(void) {
 
 /* Command $D1 sets an object's frame/direction.  Script $0152 requests the
  * generic corpse frame 2 and script $0090 requests frame 0 (directional
- * generic corpse/blood pool); for a Massive Orc corpse slot, redirect either
+ * generic corpse/blood pool); for a mapped enemy corpse slot, redirect either
  * to the custom animated frame 1.  The stock animated blood-pool actor
  * (type $1936) is the only other frame-1 user: point it at the identical
  * frame 0 tables and restore the frame-1 extent/z values afterwards. */
@@ -1101,28 +1273,58 @@ static void sr_corpse_frame_wrapper(void) {
     uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
     bool restore_blood_pool_frame = false;
     uint16_t blood_pool_slot = 0;
+    bool set_palette_key = false;
+    uint16_t palette_slot = 0;
+    uint8_t palette_key = 0;
     if (w) {
         uint16_t slot = sr_wram_rd16(w, (uint32_t)((dp + 0u) & 0xFFFFu));
         uint16_t frame = sr_wram_rd16(w, (uint32_t)((dp + 2u) & 0xFFFFu));
         if (slot < SR_CORPSE_SLOTS && (slot & 1u) == 0u) {
             uint8_t variant = s_corpse_variants[slot >> 1];
             if (variant != 0u && variant <= SR_CORPSE_COUNT) {
-                uint8_t want = s_corpse_defs[variant - 1u].corpse_frame;
-                if (want == SR_CORPSE_MASSIVE_ORC_FRAME &&
+                const SrCorpseDef *def = &s_corpse_defs[variant - 1u];
+                uint8_t want = def->corpse_frame;
+                if (want == SR_CORPSE_CUSTOM_FRAME &&
                     (frame == 0u || frame == SR_CORPSE_GENERIC_FRAME) &&
                     want != (uint8_t)frame) {
                     sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu), want);
                 }
-            } else if (frame == SR_CORPSE_BLOOD_POOL_FRAME &&
-                       sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot) ==
-                           SR_BLOOD_POOL_ACTOR_TYPE) {
-                sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu), 0u);
-                blood_pool_slot = slot;
-                restore_blood_pool_frame = true;
+                const SrCorpseKindArt *art =
+                    sr_corpse_kind_art(def->actor_kind);
+                if (art) {
+                    palette_slot = slot;
+                    palette_key = art->palette_key;
+                    set_palette_key = true;
+                }
+            } else {
+                uint8_t meta_art = 0, meta_dir = 0;
+                bool meta_face = false;
+                if (sr_corpse_decode_meta(
+                        sr_wram_rd16(w, SR_CORPSE_META_ADDR + slot),
+                        &meta_art, &meta_dir, &meta_face)) {
+                    if (frame == 0u || frame == SR_CORPSE_GENERIC_FRAME) {
+                        sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu),
+                                     SR_CORPSE_CUSTOM_FRAME);
+                    }
+                    palette_slot = slot;
+                    palette_key = w[0x1264u + slot];
+                    set_palette_key = true;
+                } else if (frame == SR_CORPSE_BLOOD_POOL_FRAME &&
+                           sr_wram_rd16(w, SR_ACTOR_TYPE_BASE + slot) ==
+                               SR_BLOOD_POOL_ACTOR_TYPE) {
+                    sr_wram_wr16(w, (uint32_t)((dp + 2u) & 0xFFFFu), 0u);
+                    blood_pool_slot = slot;
+                    restore_blood_pool_frame = true;
+                }
             }
         }
     }
     if (gen_80D12C) gen_80D12C();
+    if (w && set_palette_key) {
+        /* Frame 1's header carries the orc palette key; override it with the
+         * living enemy palette key for this corpse's actor kind. */
+        sr_wram_wr16(w, 0x1264u + palette_slot, palette_key);
+    }
     if (w && restore_blood_pool_frame) {
         /* Original kind $0099 frame-1 header bytes 3..7: FC 05 F8 08 04. */
         const uint32_t slot = blood_pool_slot;
@@ -1147,7 +1349,7 @@ static void sr_corpse_tick(uint8_t *w) {
     }
 }
 
-/* Four horizontal lying poses for the Massive Orc corpse: face-up/face-down
+/* Four horizontal lying poses for every custom corpse: face-up/face-down
  * x east/west.  Vertical poses (straight up/down) looked wrong in the
  * isometric view, so every direction uses one of these horizontal
  * orientations; each pose swaps the cells and/or supplies its own trailer:
@@ -1167,67 +1369,139 @@ static const SrCorpsePose s_massive_orc_poses[4] = {
     { s_massive_orc_corpse_fsteps, true,  { 0x22, 0x0E, 0x12, 0x40, 0x40 } }, /* W down */
 };
 
-/* Facing directions 0..7: 0=SE, 1=S, 2=SW, 3=W, 4=NW, 5=N, 6=NE, 7=E.
- * Match the stock generic-corpse grouping: dirs 1-4 use W, dirs 5,6,7,0 use E.
- * This keeps S/N-facing bodies horizontal instead of vertical. */
-static const uint8_t s_massive_orc_dir_pose[8] = {
-    0, 1, 1, 1, 1, 0, 0, 0
+
+
+/* Left/right glitch stage for each of the twelve death-remains steps.  The
+ * generated art sets use the same stage progression as the hand-authored orc
+ * art: heavy static at spawn, settling to the clean stage 0 corpse. */
+static const uint8_t s_corpse_stage_pattern[12][2] = {
+    { 3, 3 }, { 3, 2 }, { 2, 3 }, { 2, 2 }, { 3, 1 }, { 1, 3 },
+    { 2, 1 }, { 1, 2 }, { 2, 0 }, { 1, 1 }, { 1, 0 }, { 0, 0 },
 };
+
+/* Virtual tile word for one generated corpse block.  The tile-upload wrapper
+ * intercepts the virtual source banks/ranges and serves the block from
+ * s_enemy_corpse_tiles. */
+static uint16_t sr_corpse_virtual_word(uint32_t block_index) {
+    for (uint32_t r = 0; r < SR_ENEMY_CORPSE_VIRTUAL_RANGE_COUNT; r++) {
+        uint32_t start = s_enemy_corpse_virtual_start[r];
+        uint32_t count = s_enemy_corpse_virtual_count[r];
+        if (block_index < start + count) {
+            uint32_t addr = (s_enemy_corpse_virtual_base[r] +
+                             (block_index - start)) * 64u;
+            return (uint16_t)((addr & 0xFFC0u) |
+                              s_enemy_corpse_virtual_low6[r]);
+        }
+    }
+    return 0u;
+}
 
 /* Rewrite the shared 14-byte piece-list slot so it selects the tile strips
  * and pose trailer for one animation step.  Projection/OAM building and the
  * animation tick both call this per object, so the slot can be shared while
  * corpses facing different directions render independently. */
-static void sr_corpse_set_piece_pose(int pose, int step) {
+static void sr_corpse_set_piece_pose(int art_set, int pose, int step) {
+    if (art_set < 0) art_set = 0;
+    if (art_set > (int)SR_ENEMY_CORPSE_ART_SET_COUNT) art_set = 0;
     if (pose < 0) pose = 0;
     if (pose > 3) pose = 3;
     if (step < 0) step = 0;
     if (step > 11) step = 11;
-    if (pose == s_corpse_piece_pose && step == s_corpse_piece_step) return;
+    if (art_set == s_corpse_piece_art && pose == s_corpse_piece_pose &&
+        step == s_corpse_piece_step) return;
     Snes *sn = snesrecomp_get_snes();
     if (!sn || !sn->cart || !sn->cart->rom) return;
     if ((uint32_t)SR_CORPSE_ART_PIECES_OFFSET + 14u > sn->cart->romSize) return;
     uint8_t *p = sn->cart->rom + SR_CORPSE_ART_PIECES_OFFSET;
-    const SrCorpsePose *cfg = &s_massive_orc_poses[pose];
-    const uint16_t *w = cfg->steps[step];
     uint16_t words[4];
-    if (cfg->swap_cells) {
-        words[0] = w[2]; words[1] = w[3];
-        words[2] = w[0]; words[3] = w[1];
+    uint8_t trailer[5];
+    if (art_set == 0) {
+        const SrCorpsePose *cfg = &s_massive_orc_poses[pose];
+        const uint16_t *w = cfg->steps[step];
+        if (cfg->swap_cells) {
+            words[0] = w[2]; words[1] = w[3];
+            words[2] = w[0]; words[3] = w[1];
+        } else {
+            words[0] = w[0]; words[1] = w[1];
+            words[2] = w[2]; words[3] = w[3];
+        }
+        for (int i = 0; i < 5; i++) trailer[i] = cfg->trailer[i];
     } else {
-        words[0] = w[0]; words[1] = w[1];
-        words[2] = w[2]; words[3] = w[3];
+        bool face_down = pose >= 2;
+        bool swap_cells = (pose & 1) != 0;
+        int lstage = s_corpse_stage_pattern[step][0];
+        int rstage = s_corpse_stage_pattern[step][1];
+        uint32_t base = (uint32_t)(art_set - 1) * SR_ENEMY_CORPSE_BLOCKS_PER_SET;
+        uint32_t lblock = base + (face_down ? 16u : 0u) + (uint32_t)lstage * 2u;
+        uint32_t rblock = base + (face_down ? 24u : 8u) + (uint32_t)rstage * 2u;
+        uint16_t ltop = sr_corpse_virtual_word(lblock);
+        uint16_t lbot = sr_corpse_virtual_word(lblock + 1u);
+        uint16_t rtop = sr_corpse_virtual_word(rblock);
+        uint16_t rbot = sr_corpse_virtual_word(rblock + 1u);
+        if (swap_cells) {
+            words[0] = rtop; words[1] = rbot;
+            words[2] = ltop; words[3] = lbot;
+        } else {
+            words[0] = ltop; words[1] = lbot;
+            words[2] = rtop; words[3] = rbot;
+        }
+        trailer[0] = 0x22u; trailer[1] = 0x0Eu; trailer[2] = 0x12u;
+        trailer[3] = swap_cells ? 0x40u : 0x00u;
+        trailer[4] = swap_cells ? 0x40u : 0x00u;
     }
     p[0] = 0x02u;
     for (int i = 0; i < 4; i++) {
         p[1 + 2 * i] = (uint8_t)(words[i] & 0xFFu);
         p[2 + 2 * i] = (uint8_t)(words[i] >> 8);
     }
-    for (int i = 0; i < 5; i++) p[9 + i] = cfg->trailer[i];
+    for (int i = 0; i < 5; i++) p[9 + i] = trailer[i];
+    s_corpse_piece_art = art_set;
     s_corpse_piece_pose = pose;
     s_corpse_piece_step = step;
 }
 
-/* Select the current directional pose/step for a mapped Massive Orc corpse. */
+/* Select the current directional pose/step and living palette key for a
+ * mapped enemy corpse. */
 static void sr_corpse_select_art(uint16_t slot) {
     uint8_t *w = bus_get_wram();
     if (!w || slot >= SR_CORPSE_SLOTS || (slot & 1u) != 0u) return;
+    uint8_t art_set = 0, palette_key = 0, pose_dir = 0;
+    bool face_down = false;
     uint8_t variant = s_corpse_variants[slot >> 1];
-    if (variant == 0u || variant > SR_CORPSE_COUNT) return;
-    if (s_corpse_defs[variant - 1u].corpse_frame !=
-        SR_CORPSE_MASSIVE_ORC_FRAME) return;
+    if (variant != 0u && variant <= SR_CORPSE_COUNT) {
+        const SrCorpseDef *def = &s_corpse_defs[variant - 1u];
+        if (def->corpse_frame != SR_CORPSE_CUSTOM_FRAME) return;
+        const SrCorpseKindArt *art = sr_corpse_kind_art(def->actor_kind);
+        if (!art) return;
+        art_set = art->art_set;
+        palette_key = art->palette_key;
+        uint8_t dir = (s_corpse_dirs[slot >> 1] != 0u)
+                          ? (uint8_t)((s_corpse_dirs[slot >> 1] - 1u) & 7u)
+                          : (uint8_t)(sr_wram_rd16(w, 0x11B4u + slot) & 7u);
+        pose_dir = s_massive_orc_dir_pose[dir];
+        face_down = s_corpse_face_down[slot >> 1] != 0u;
+        sr_wram_wr16(w, SR_CORPSE_META_ADDR + slot,
+                     sr_corpse_encode_meta(art_set, pose_dir, face_down));
+    } else {
+        /* After a save-state load or process restart the native variant
+         * arrays are empty; recover the art selection from the object slot. */
+        if (!sr_corpse_decode_meta(
+                sr_wram_rd16(w, SR_CORPSE_META_ADDR + slot),
+                &art_set, &pose_dir, &face_down)) return;
+        palette_key = w[0x1264u + slot];
+    }
     if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND) return;
     if ((sr_wram_rd16(w, 0x1054u + slot) & 0x7FFFu) !=
-        SR_CORPSE_MASSIVE_ORC_FRAME) return;
+        SR_CORPSE_CUSTOM_FRAME) return;
+    /* Keep the object's palette key on the living enemy palette even if the
+     * frame command ran before the spawn wrapper recorded the variant. */
+    sr_wram_wr16(w, 0x1264u + slot, palette_key);
     uint16_t off = sr_wram_rd16(w, 0x120Cu + slot);
     int step = (off >= 0x08u) ? (((int)off - 0x08) >> 1) : 0;
     if (step > 11) step = 11;
-    uint16_t dir = sr_wram_rd16(w, 0x11B4u + slot) & 7u;
-    if (s_corpse_dirs[slot >> 1] != 0u)
-        dir = (uint16_t)((s_corpse_dirs[slot >> 1] - 1u) & 7u);
-    int pose = s_massive_orc_dir_pose[dir];
-    if (s_corpse_face_down[slot >> 1] != 0u) pose += 2;
-    sr_corpse_set_piece_pose(pose, step);
+    int pose = pose_dir;
+    if (face_down) pose += 2;
+    sr_corpse_set_piece_pose(art_set, pose, step);
 }
 
 /* Per-object animation wrapper.  The field loop calls $80:ABBC every frame
@@ -1246,6 +1520,56 @@ static void sr_corpse_anim_wrapper(void) {
 static void sr_corpse_project_wrapper(void) {
     sr_corpse_select_art(g_cpu.Y);
     if (gen_80B1DB) gen_80B1DB();
+}
+
+/* Tile-block upload wrapper for $81:A914.  The original routine drains the
+ * per-frame 64-byte block queue at $16F0/$1770/$1670 through DMA channel 1.
+ * Generated corpse blocks use the two virtual source bank ranges; substitute
+ * their bytes from s_enemy_corpse_tiles and write the same VRAM words
+ * directly.  All other queued blocks are copied from ROM exactly as before. */
+static void sr_corpse_tile_upload_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    if (sr_wram_rd16(w, 0x157Eu) == 0) return;
+    uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
+    uint16_t index = sr_wram_rd16(w, (uint32_t)((dp + 0x82u) & 0xFFFFu));
+    if (index & 0x8000u) return;
+    const uint32_t virtual_total =
+        SR_ENEMY_CORPSE_ART_SET_COUNT * SR_ENEMY_CORPSE_BLOCKS_PER_SET;
+    for (int i = (int)index; i >= 0; i -= 2) {
+        uint16_t src = sr_wram_rd16(w, 0x16F0u + (uint32_t)i);
+        uint16_t dst = sr_wram_rd16(w, 0x1770u + (uint32_t)i);
+        uint8_t bank = w[0x1670u + (uint32_t)i];
+        bus_write8(0, 0x2115, 0x80);
+        bus_write8(0, 0x2116, (uint8_t)(dst & 0xFFu));
+        bus_write8(0, 0x2117, (uint8_t)(dst >> 8));
+        uint32_t block = (uint32_t)(src & 0xFFC0u) >> 6;
+        int32_t data_index = -1;
+        for (uint32_t r = 0; r < SR_ENEMY_CORPSE_VIRTUAL_RANGE_COUNT; r++) {
+            if (bank == s_enemy_corpse_virtual_bank[r] &&
+                block >= s_enemy_corpse_virtual_base[r] &&
+                block < s_enemy_corpse_virtual_base[r] +
+                            s_enemy_corpse_virtual_count[r]) {
+                data_index = (int32_t)(s_enemy_corpse_virtual_start[r] +
+                                       block - s_enemy_corpse_virtual_base[r]);
+                break;
+            }
+        }
+        if (data_index >= 0 && (uint32_t)data_index < virtual_total) {
+            const uint8_t *data = s_enemy_corpse_tiles +
+                                  (uint32_t)data_index * 64u;
+            for (uint32_t j = 0; j < 64u; j++) {
+                bus_write8(0, (j & 1u) ? 0x2119 : 0x2118, data[j]);
+            }
+        } else {
+            for (uint32_t j = 0; j < 64u; j++) {
+                uint8_t byte = bus_read8(bank, (uint16_t)(src + j));
+                bus_write8(0, (j & 1u) ? 0x2119 : 0x2118, byte);
+            }
+        }
+    }
+    sr_wram_wr16(w, (uint32_t)((dp + 0x82u) & 0xFFFFu), 0xFFFEu);
+    bus_write8(0, 0x420B, 0);
 }
 
 /* Slimey Toxic Wastes (actor kind $69) normally reject all damage: their
@@ -1340,11 +1664,13 @@ static void sr_spell_target_wrapper(void) {
     }
 }
 
-/* Install the Massive Orc corpse artwork into the loaded ROM image only.
- * This replaces kind $0099 frame 1's 208-byte animated record with our custom
- * Massive Orc frame (stock death animation per direction + custom final piece
- * list) plus four unreferenced tile blocks; the stock frames 0 and 2 and the
- * $00A1 damage-number object remain untouched. */
+/* Install the custom corpse artwork into the loaded ROM image only.  This
+ * replaces kind $0099 frame 1's 208-byte animated record with our custom
+ * frame (stock death animation per direction + shared piece-list slot) plus
+ * the hand-authored Massive Orc tile blocks.  Generated enemy art lives in
+ * s_enemy_corpse_tiles and is served by the virtual tile-upload wrapper, so
+ * no additional ROM space is consumed.  Stock frames 0 and 2 and the $00A1
+ * damage-number object remain untouched. */
 static void sr_corpse_art_install(void) {
     Snes *sn = snesrecomp_get_snes();
     if (!sn || !sn->cart || !sn->cart->rom) return;
@@ -1364,6 +1690,7 @@ static void sr_corpse_art_install(void) {
                      s_massive_orc_corpse_tiles + i * 64u, 64u);
     }
 #undef SR_ROM_PATCH
+    s_corpse_piece_art = -1;
     s_corpse_piece_pose = -1;
     s_corpse_piece_step = -1;
 }
@@ -1397,6 +1724,7 @@ void sr_native_register(void) {
     if (gen_80D12C) func_table_register(0x80D12Cu, sr_corpse_frame_wrapper);
     if (gen_80ABBC) func_table_register(0x80ABBCu, sr_corpse_anim_wrapper);
     if (gen_80B1DB) func_table_register(0x80B1DBu, sr_corpse_project_wrapper);
+    func_table_register(0x81A914u, sr_corpse_tile_upload_wrapper);
     if (sr_mouse_register) sr_mouse_register();
 }
 
@@ -1572,6 +1900,7 @@ void sr_native_nmi(void) {
         }
     }
     if (w) sr_assault_auto_tick(w);
+    if (w) sr_bulletproof_stock_tick(w);
     if (w) sr_corpse_tick(w);
     sr_slime_respawn_tick();
     recomp_native_set_pc(0x00C0E2u);

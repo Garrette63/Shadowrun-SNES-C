@@ -59,6 +59,8 @@ static bool     s_magic_anim_pending;
 static bool     s_idle_anim_pending;
 static uint16_t s_weapon_anim_value;
 static bool     s_suppress_left;
+static bool     s_direct_pickup_latched;
+static int      s_direct_pickup_hold;
 static bool     s_was_enabled;
 static uint16_t s_move_bits;
 static int      s_menu_wheel_queue;
@@ -371,6 +373,37 @@ static uint16_t target_item_kind(const uint8_t *w) {
         }
     }
     return best_kind;
+}
+
+static uint16_t abs_diff16(uint16_t a, uint16_t b) {
+    uint16_t d = (uint16_t)(a - b);
+    return (d & 0x8000u) ? (uint16_t)(0u - d) : d;
+}
+
+/* True when the object under the glove is a nearby ground Nuyen pile.
+ * Actor kind $009E is the game's money bag (its target label is "Nuyen").
+ * Use the same range test as the game's direct action routine at $80:BF0B:
+ * |dx| + |dy| < $00A1 and |dz| < $0081 (object coordinates are 4x pixels).
+ * Scripted Use/Give targeting and cancel/restore states are excluded so a
+ * held-item prompt still treats the Nuyen as a target rather than looting it. */
+static bool nuyen_direct_pickup_ready(const uint8_t *w) {
+    if (!w || s_script_targeting || s_target_cancel_hold > 0 ||
+        s_target_restore_hold > 0 || cursor_target_mode_active(w))
+        return false;
+    if (wread16(w, 0x01F6) != 0x009Eu) return false;
+    uint16_t target = wread16(w, 0x01FA);
+    if (target > 0x56u || (target & 1u)) return false;
+    if (wread16(w, 0x3F04u + target) != 0x009Eu) return false;
+    uint16_t player = wread16(w, 0x0CDEu);
+    if (player > 0x56u || (player & 1u)) return false;
+    if (wread16(w, 0x3F04u + player) == 0xFFFFu) return false;
+    uint16_t dx = abs_diff16(wread16(w, 0x0E44u + player),
+                             wread16(w, 0x0E44u + target));
+    uint16_t dy = abs_diff16(wread16(w, 0x0E9Cu + player),
+                             wread16(w, 0x0E9Cu + target));
+    uint16_t dz = abs_diff16(wread16(w, 0x0EF4u + player),
+                             wread16(w, 0x0EF4u + target));
+    return ((uint32_t)dx + (uint32_t)dy) < 0x00A1u && dz < 0x0081u;
 }
 
 static void upload_cursor_source(uint8_t bank, uint16_t address,
@@ -843,6 +876,8 @@ void sr_input_override(uint16_t *mask) {
         s_idle_anim_pending = false;
         s_suppress_left = false;
         s_menu_left_latched = false;
+        s_direct_pickup_latched = false;
+        s_direct_pickup_hold = 0;
         s_menu_hover_valid = false;
         s_prev_game_menu_loop = false;
         s_script_targeting = false;
@@ -928,6 +963,12 @@ void sr_input_override(uint16_t *mask) {
     if (!left_down) {
         s_suppress_left = false;
         s_menu_left_latched = false;
+        s_direct_pickup_latched = false;
+        s_direct_pickup_hold = 0;
+    }
+    if (!gameplay) {
+        s_direct_pickup_latched = false;
+        s_direct_pickup_hold = 0;
     }
     if (s_spell_cancel_hold > 0) {
         if (w && cur_mode == 0xFFFD && wread16(w, 0x1D7B) == 0) {
@@ -950,8 +991,15 @@ void sr_input_override(uint16_t *mask) {
      * confirm applies to scripted "Use on:" / "Give to:" item targeting.
      * In magic targeting mode the game's cast button is X (the status screen
      * shows "Spell (X)"); A is the weapon button and switches to the weapon
-     * cursor. Send an edge-triggered X tap per click with a release gap. */
+     * cursor. Send an edge-triggered X tap per click with a release gap.
+     *
+     * Ground Nuyen (kind $009E) is an exception: when it is within the game's
+     * own direct-action range, left click sends the SNES R direct Pick Up
+     * button instead of B, skipping the Pick Up/Examine context menu.  Latch
+     * the click until mouse release so the pickup removing the Nuyen cannot
+     * fall through to A/B and cancel the hand cursor or open another menu. */
     bool magic_targeting = (s_magic_mode || cur_mode == 0xFFFD);
+    bool hand_mode = !s_weapon_mode && cur_mode == 0xFFFF;
     if (gameplay && !s_suppress_left && !s_menu_left_latched) {
         if (magic_targeting) {
             if (left_new) s_cast_queue = 1;
@@ -963,15 +1011,28 @@ void sr_input_override(uint16_t *mask) {
                 *mask |= (uint16_t)(1u << SNES_BTN_IDX_X);
             }
         } else if (left_down) {
-            /* Keep the SNES A button held for as long as the left mouse button
-             * is down.  Automatic weapons (kind 1: Uzi, and the Assault Rifle /
-             * Assault Cannon with Options -> Assault Auto ON) then repeat shots
-             * through the game's own aim animation and post-shot timer waits,
-             * which preserves each weapon's default fire rate.  Single-shot
-             * weapons still fire once because they only react to a new press. */
-            *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
-            if (!s_weapon_mode && cur_mode == 0xFFFF) {
-                *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+            if (hand_mode && s_direct_pickup_latched) {
+                if (s_direct_pickup_hold > 0) {
+                    *mask |= (uint16_t)(1u << SNES_BTN_IDX_R);
+                    s_direct_pickup_hold--;
+                }
+            } else if (hand_mode && left_new &&
+                       nuyen_direct_pickup_ready(w)) {
+                s_direct_pickup_latched = true;
+                s_direct_pickup_hold = 1; /* pulse R this frame and next */
+                *mask |= (uint16_t)(1u << SNES_BTN_IDX_R);
+            } else {
+                /* Keep the SNES A button held for as long as the left mouse
+                 * button is down.  Automatic weapons (kind 1: Uzi, and the
+                 * Assault Rifle / Assault Cannon with Options -> Assault Auto
+                 * ON) then repeat shots through the game's own aim animation
+                 * and post-shot timer waits, which preserves each weapon's
+                 * default fire rate.  Single-shot weapons still fire once
+                 * because they only react to a new press. */
+                *mask |= (uint16_t)(1u << SNES_BTN_IDX_A);
+                if (hand_mode) {
+                    *mask |= (uint16_t)(1u << SNES_BTN_IDX_B);
+                }
             }
         }
     }

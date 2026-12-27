@@ -2288,6 +2288,27 @@ bool platform_show_launcher(void) {
     return show_launcher_internal(false);
 }
 
+const char *platform_executable_path(char *out, size_t out_size) {
+    if (!out || out_size == 0) return NULL;
+    out[0] = '\0';
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, out, (DWORD)out_size);
+    if (n == 0 || n >= (DWORD)out_size) {
+        out[0] = '\0';
+        return NULL;
+    }
+    return out;
+#else
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return NULL;
+    buf[n] = '\0';
+    if ((size_t)n >= out_size) return NULL;
+    snprintf(out, out_size, "%s", buf);
+    return out;
+#endif
+}
+
 bool platform_open_url(const char *url) {
     if (!url || !*url || s_headless) return false;
 #if SDL_VERSION_ATLEAST(2, 0, 14)

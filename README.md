@@ -93,15 +93,19 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.25`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.26`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
   At launcher startup a one-time background check reads the latest release from
   the project's GitHub page; when a newer release exists, an orange
   **UPDATE AVAILABLE** link (with the new version) appears directly above the
-  build version, and clicking it opens that release page in the default
-  browser. Offline or failed checks show only the build version, and
+  build version. Clicking it opens a small dialog offering **RELEASE PAGE**
+  (opens the release in the default browser) or **UPDATE NOW** (downloads the
+  matching Linux/Windows package, replaces only program files, and restarts the
+  game; `saves/`, `smk_config.ini`, `extracted_data/`, and the ROM are left
+  untouched). In a source checkout, **UPDATE NOW** replaces only the built
+  executable. Offline or failed checks show only the build version, and
   `SMK_NO_UPDATE_CHECK=1` disables the check.
 
   **Enhanced Soundtrack** replaces matched in-game SPC music with the MP3s in
@@ -260,50 +264,64 @@ created `extracted_data/` with its ROM bank files.
   definition table at `$8D:B031` and maps them in `s_corpse_defs[]` in
   `tools/shadowrun_native.c`. It wraps object spawn (`$80:A7C2`) and image-set
   (`$80:D12C`) commands to record the spawned corpse slot's variant and select
-  its frame: stock generic frames 0/2 for ordinary enemies, custom frame 1 for
-  all stock-sprite kind `$000A`/`$0061` (Massive Orc) actor types. The stock
+  its frame: every mapped enemy now uses the custom animated frame 1, with
+  the hand-authored Massive Orc art for sprite kinds `$000A`/`$0061`/`$00D4`
+  and generated lying corpse art for all other enemy sprite kinds. The stock
   blood-pool actor (type `$1936`) is the only other frame-1 user; the wrapper
   redirects it to frame 0 (whose animation tables are identical) and restores
   the frame-1 extent/z values on the object. Variants are
   exposed through `sr_corpse_variant_for_slot` /
   `sr_corpse_variant_for_actor_type`.
 
-  **Massive Orc corpse artwork**: a 32×16 lying Massive Orc corpse derived
-  from the real Massive Orc enemy sprite lives in
-  `tools/shadowrun_corpse_art.h`. `sr_corpse_art_install()` patches only the
-  loaded in-memory ROM copy (never the ROM file on disk): it replaces the
-  208-byte kind `$0099` frame 1 record at `$8C:CAA4` with a twelve-step
-  animated orc corpse whose shared piece-list slot at `$9B:9BC0` is rewritten
-  per object per animation step by a `$80:ABBC` animation wrapper and per
-  object before projection/OAM build by a `$80:B1DB` wrapper. Every animation
-  step shows the orc corpse (four crispness stages per half: clean, light,
-  medium and heavy static) stepping through a glitch-settle cycle that ends on
-  the clean resting orc corpse, keeping the stock `1C 0C` timing. Each death
-  rolls a 50/50 face-up/face-down variant at spawn using a per-spawn PRNG
-  (`s_corpse_face_rng`); the face-down art is the vertical roll of the same
-  cells with bright face/chest skin indices remapped to green back armor
-  (indices `8/9 -> 3/4`), stored in `s_corpse_face_down[slot/2]`. Two
-  horizontal laying directions follow the dead actor's facing direction
-  (`$11B4`), each available face-up or face-down: dirs 1-4 use the
-  west-facing pose (mirrored cell order plus H-flip) and dirs 5,6,7,0 use the
-  east-facing pose, matching the stock corpse grouping. South/north-facing
-  deaths deliberately stay horizontal; vertical poses were tried and removed
-  because they looked wrong in the isometric view. The custom frame header
-  carries the living Massive Orc enemy's palette key byte `$06` (not the
-  generic corpse key `$38`), so the dynamic OBJ palette lookup loads the
-  enemy's green/pink/brown palette for the corpse. The thirty-two 64-byte tile
-  blocks (sixteen face-up stages in `$8D:EC80..EF40`, `$8D:D600..D680`,
-  `$8A:8080`, plus sixteen face-down stages in `$8D:D700`, `$8A:80C0`,
-  `$95:F380/F700`, and unreferenced `$91:B100..B3C0`) avoid the old
-  `$94:9D80..$9E40` overwrite, leaving the stock tiles there intact. The frame
-  header uses the stock lying-corpse bounds (zero x/y extents and zero z
-  offset) and the piece-list trailer keeps lying-corpse screen bounds, so the
-  corpse sits on the floor and is culled/flagged as a decal exactly like the
-  stock corpse animation.
+  **Enemy corpse artwork**: every enemy that leaves a body now has custom
+  animated lying corpse art. The hand-authored 32×16 Massive Orc corpse (art
+  set 0) lives in `tools/shadowrun_corpse_art.h`; generated art for the other
+  151 distinct enemy sprite art sets (covering all 239 non-empty enemy sprite
+  kinds) lives in `tools/shadowrun_enemy_corpse_art.h` and is reproducible
+  with `tools/gen_enemy_corpse_art.py`. Actor types are resolved dynamically
+  from the actor definition table at `$8D:B031` (with `s_corpse_defs[]` as a
+  precomputed fast path), so enemy actor types outside the original 22-kind
+  list also get their matching corpse art. Each generated set takes the
+  living enemy's available front sprite for face-up and back sprite for
+  face-down (falling back to other facing slots for sprites that only have
+  four or one direction), rotates it 90° into a horizontal lying pose, and
+  scales it down only when needed so the corpse is never larger than the
+  living sprite. It builds four glitch stages (clean, light, medium, heavy
+  static) per half. Every animation step shows the enemy corpse settling
+  through the glitch cycle to the clean resting body, keeping the stock
+  `1C 0C` timing. Each death rolls a 50/50 face-up/face-down variant at spawn
+  using a per-spawn PRNG (`s_corpse_face_rng`), stored in
+  `s_corpse_face_down[slot/2]`. Two horizontal laying directions follow the
+  dead actor's facing direction (`$11B4`), each available face-up or
+  face-down: dirs 1-4 use the west-facing pose (mirrored cell order plus
+  H-flip) and dirs 5,6,7,0 use the east-facing pose, matching the stock
+  corpse grouping. South/north-facing deaths deliberately stay horizontal;
+  vertical poses were tried and removed because they looked wrong in the
+  isometric view. The frame header's palette key is overridden per corpse
+  object with the living enemy actor kind's palette key, so the dynamic OBJ
+  palette lookup loads the matching enemy palette instead of the generic
+  corpse key `$38`. The art set, pose direction, and face variant are also
+  stored in the corpse object's unused record-pointer field (`$13C4 + slot`)
+  so save states preserve the correct corpse art across reloads and process
+  restarts. The shared piece-list slot at `$9B:9BC0` is rewritten per object
+  per animation step by a `$80:ABBC` animation wrapper and per object before
+  projection/OAM build by a `$80:B1DB` wrapper. Generated tile blocks use
+  virtual source bank ranges allocated from free tile-word space; the
+  `$81:A914` tile-upload wrapper substitutes them from `s_enemy_corpse_tiles`
+  before they reach VRAM, so no extra ROM space is needed. The hand-authored
+  orc blocks remain in their existing safe destinations (`$8D:EC80..EF40`,
+  `$8D:D600..D680`, `$8A:8080`, `$8D:D700`, `$8A:80C0`, `$95:F380/F700`,
+  `$91:B100..B3C0`). The frame header uses the stock lying-corpse bounds
+  (zero x/y extents and zero z offset) and the piece-list trailer keeps
+  lying-corpse screen bounds, so the corpse sits on the floor and is
+  culled/flagged as a decal exactly like the stock corpse animation.
   The stock generic corpse frames 0/2, animated blood-pool frame-1 behaviour
-  and `$00A1` damage numbers remain unchanged. The full art/palette/placement
-  workflow for adding another enemy's corpse is documented in
-  [`docs/CORPSE_ART.md`](docs/CORPSE_ART.md).
+  and `$00A1` damage numbers remain unchanged. Regenerate the art with
+  `python3 tools/gen_enemy_corpse_art.py` (do not hand-edit the generated
+  header), then validate with `bash tools/phase9_native.sh`. The full
+  art/palette/placement workflow and the regeneration/layout-check/validation
+  checklist are documented in [`docs/CORPSE_ART.md`](docs/CORPSE_ART.md)
+  (section 2.10).
 
   **Shaders** are available from **Options → Shader** (persisted as
   `shader=<file>` / `shader=none` in `smk_config.ini`). The drop-down lists GLSL
@@ -375,7 +393,10 @@ created `extracted_data/` with its ROM bank files.
   click performs the A-button
   Select/Confirm/Fire action
   (and the hand/action-glove confirm when aimed at an interactable target);
-  right click toggles between the hand/interact cursor and the weapon cursor.
+  clicking a nearby ground **Nuyen** pile skips the action context menu and
+  picks it up directly with the game's Pick Up shortcut (only when the pile is
+  within the game's normal interaction range). Right click toggles between the
+  hand/interact cursor and the weapon cursor.
   In field gameplay, mouse wheel up opens the status **Items** / use-item list
   (the same list as field Y), and mouse wheel down opens the **Magic** menu for
   equipping spells once the player has at least 1 point in the Magic attribute;

@@ -21,7 +21,7 @@ extern "C" {
 /* Fallback build version when no tag/override was provided at configure time.
  * Keep in sync with the latest GitHub release tag. */
 #ifndef SHADOWRUN_VERSION
-#define SHADOWRUN_VERSION "v1.0.25"
+#define SHADOWRUN_VERSION "v1.0.26"
 #endif
 
 /* GitHub project whose releases are checked. */
@@ -44,6 +44,38 @@ bool version_update_is_available(void);
  * Returns false otherwise. */
 bool version_update_get(char *latest_version, size_t latest_size,
                         char *release_url, size_t url_size);
+
+/* When an update is available, copy the download URL of the release asset
+ * matching this platform (e.g. shadowrun-native-linux-x86_64.tar.gz) and
+ * return true. Returns false when the release has no matching asset. */
+bool version_update_get_asset_url(char *asset_url, size_t url_size);
+
+/* Self-update installation state. */
+typedef enum VersionUpdateInstallState {
+    VERSION_UPDATE_INSTALL_IDLE = 0,
+    VERSION_UPDATE_INSTALL_RUNNING,
+    VERSION_UPDATE_INSTALL_READY,
+    VERSION_UPDATE_INSTALL_FAILED
+} VersionUpdateInstallState;
+
+/* Start downloading and staging the available update in a background thread.
+ * The staged files are not applied until version_update_install_restart() is
+ * called. Safe to call repeatedly; ignored while running or ready. */
+void version_update_install_start(void);
+
+/* Current self-update state. */
+VersionUpdateInstallState version_update_install_state(void);
+
+/* Copy the current self-update status or error text (may be empty). */
+bool version_update_install_status(char *out, size_t out_size);
+
+/* Clear a failed/idle install state so the popup can offer the choice again. */
+void version_update_install_reset(void);
+
+/* Once READY, launch the detached updater that waits for this process to exit,
+ * replaces only program files (never saves/config/extracted data), and
+ * restarts the game. Returns true when the updater was launched. */
+bool version_update_install_restart(void);
 
 #ifdef __cplusplus
 }

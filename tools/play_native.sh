@@ -19,6 +19,7 @@
 # update rate instead of hardware-accurate slowdown (SMK_FULL_SPEED=0 disables).
 # Mouse: in-game cursor follows the mouse during field play; left click = Select/Confirm/Fire
 # (plus hand action on targets), right click = toggle hand/weapon cursor mode; Jake stands still while aiming.
+# Clicking a nearby ground Nuyen pile skips the context menu and picks it up directly.
 # In field gameplay the mouse wheel or middle-click readies the selected magic: the magic
 # targeting cursor appears and follows the mouse; left click casts, right click cancels.
 # In a scripted Use-on/Give-to item-target state, the cursor shows the item graphic;

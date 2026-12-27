@@ -93,7 +93,8 @@ typedef enum HitKind {
     HIT_SHARPEN_SLIDER,
     HIT_MUSIC_SLIDER,
     HIT_SOUND_SLIDER,
-    HIT_UPDATE_LINK
+    HIT_UPDATE_LINK,
+    HIT_UPDATE_POPUP_ACTION
 } HitKind;
 
 typedef enum OptionRow {
@@ -185,6 +186,8 @@ typedef struct Launcher {
     bool music_started;
     bool music_on;
     bool update_hover;
+    bool update_popup;
+    int update_choice; /* 0 = release page, 1 = update now / close */
     char notice[128];
     char browse_dir[PATH_MAX];
     BrowserEntry files[EXTRACT_FILE_MAX];
@@ -839,6 +842,96 @@ static void render_overwrite_confirm(Launcher *L) {
               VIRTUAL_W / 2, y + h - 14, 1, 1, (SDL_Color){150, 173, 198, 255});
 }
 
+static void render_update_popup(Launcher *L) {
+    Canvas *c = &L->cv;
+    SDL_SetRenderDrawBlendMode(c->ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(c->ren, 2, 6, 12, 190);
+    SDL_Rect full = { 0, 0, c->out_w, c->out_h };
+    SDL_RenderFillRect(c->ren, &full);
+    SDL_SetRenderDrawBlendMode(c->ren, SDL_BLENDMODE_NONE);
+
+    const int w = 440, h = 190, x = (VIRTUAL_W - w) / 2, y = 145;
+    fill_v(c, x, y, w, h, (SDL_Color){9, 16, 27, 255});
+    frame_v(c, x, y, w, h, 2, (SDL_Color){99, 226, 255, 255});
+    fill_v(c, x + 2, y + 2, w - 4, 28, (SDL_Color){20, 72, 96, 255});
+
+    VersionUpdateInstallState st = version_update_install_state();
+    char latest[48], url[256];
+    version_update_get(latest, sizeof(latest), url, sizeof(url));
+    L->hit_count = 0;
+
+    if (st == VERSION_UPDATE_INSTALL_RUNNING ||
+        st == VERSION_UPDATE_INSTALL_READY) {
+        draw_text(c, "UPDATING...", VIRTUAL_W / 2, y + 10, 2, 1,
+                  (SDL_Color){246, 251, 255, 255});
+        char status[192];
+        if (!version_update_install_status(status, sizeof(status)) ||
+            !status[0])
+            snprintf(status, sizeof(status), "PLEASE WAIT...");
+        draw_text(c, status, VIRTUAL_W / 2, y + 62, 1, 1,
+                  (SDL_Color){225, 236, 247, 255});
+        draw_text(c, "THE GAME WILL RESTART WHEN THE UPDATE IS READY.",
+                  VIRTUAL_W / 2, y + 86, 1, 1,
+                  (SDL_Color){150, 173, 198, 255});
+        draw_text(c, "SAVES AND SETTINGS ARE KEPT.",
+                  VIRTUAL_W / 2, y + 104, 1, 1,
+                  (SDL_Color){99, 226, 255, 255});
+        draw_text(c, "PLEASE WAIT...", VIRTUAL_W / 2, y + h - 18, 1, 1,
+                  (SDL_Color){88, 132, 163, 255});
+        return;
+    }
+
+    if (st == VERSION_UPDATE_INSTALL_FAILED) {
+        draw_text(c, "UPDATE FAILED", VIRTUAL_W / 2, y + 10, 2, 1,
+                  (SDL_Color){255, 190, 90, 255});
+        char status[192];
+        if (!version_update_install_status(status, sizeof(status)) ||
+            !status[0])
+            snprintf(status, sizeof(status),
+                     "THE UPDATE COULD NOT BE INSTALLED.");
+        draw_text(c, status, VIRTUAL_W / 2, y + 58, 1, 1,
+                  (SDL_Color){225, 236, 247, 255});
+        draw_text(c, "YOU CAN STILL DOWNLOAD IT FROM THE RELEASE PAGE.",
+                  VIRTUAL_W / 2, y + 78, 1, 1,
+                  (SDL_Color){150, 173, 198, 255});
+        const int bw = 170, bh = 32, by = y + h - 54;
+        draw_button(c, x + 30, by, bw, bh, "RELEASE PAGE", NULL,
+                    L->update_choice == 0);
+        add_hit(L, x + 30, by, bw, bh, HIT_UPDATE_POPUP_ACTION, 0);
+        draw_button(c, x + w - 30 - bw, by, bw, bh, "CLOSE", NULL,
+                    L->update_choice == 1);
+        add_hit(L, x + w - 30 - bw, by, bw, bh, HIT_UPDATE_POPUP_ACTION, 1);
+        draw_text(c, "LEFT / RIGHT: SELECT   ENTER / A: CONFIRM   ESC / B: CLOSE",
+                  VIRTUAL_W / 2, y + h - 14, 1, 1,
+                  (SDL_Color){150, 173, 198, 255});
+        return;
+    }
+
+    draw_text(c, "UPDATE AVAILABLE", VIRTUAL_W / 2, y + 10, 2, 1,
+              (SDL_Color){246, 251, 255, 255});
+    char line[96];
+    if (latest[0])
+        snprintf(line, sizeof(line), "VERSION %s IS AVAILABLE.", latest);
+    else
+        snprintf(line, sizeof(line), "A NEW VERSION IS AVAILABLE.");
+    draw_text(c, line, VIRTUAL_W / 2, y + 54, 1, 1,
+              (SDL_Color){225, 236, 247, 255});
+    draw_text(c, "GO TO THE RELEASE PAGE OR UPDATE NOW?",
+              VIRTUAL_W / 2, y + 74, 1, 1, (SDL_Color){225, 236, 247, 255});
+    draw_text(c, "SAVES AND SETTINGS ARE KEPT.",
+              VIRTUAL_W / 2, y + 94, 1, 1, (SDL_Color){99, 226, 255, 255});
+    const int bw = 170, bh = 32, by = y + h - 54;
+    draw_button(c, x + 30, by, bw, bh, "RELEASE PAGE", NULL,
+                L->update_choice == 0);
+    add_hit(L, x + 30, by, bw, bh, HIT_UPDATE_POPUP_ACTION, 0);
+    draw_button(c, x + w - 30 - bw, by, bw, bh, "UPDATE NOW", NULL,
+                L->update_choice == 1);
+    add_hit(L, x + w - 30 - bw, by, bw, bh, HIT_UPDATE_POPUP_ACTION, 1);
+    draw_text(c, "LEFT / RIGHT: SELECT   ENTER / A: CONFIRM   ESC / B: CANCEL",
+              VIRTUAL_W / 2, y + h - 14, 1, 1,
+              (SDL_Color){150, 173, 198, 255});
+}
+
 static int browser_entry_cmp(const void *va, const void *vb) {
     const BrowserEntry *a = (const BrowserEntry *)va;
     const BrowserEntry *b = (const BrowserEntry *)vb;
@@ -1390,6 +1483,8 @@ static void render_launcher(Launcher *L) {
     render_music_toggle(L);
     if (L->confirm_overwrite)
         render_overwrite_confirm(L);
+    if (L->update_popup)
+        render_update_popup(L);
 }
 
 static void change_option(Launcher *L, int dir) {
@@ -1539,6 +1634,35 @@ static void accept_overwrite(Launcher *L) {
     if (row >= SNESRECOMP_QUICKSAVE_SLOTS &&
         row < SNESRECOMP_TOTAL_SAVESTATE_SLOTS)
         save_to_slot(L, row);
+}
+
+static void close_update_popup(Launcher *L) {
+    L->update_popup = false;
+    L->update_choice = 0;
+    version_update_install_reset();
+}
+
+static void update_popup_confirm(Launcher *L) {
+    VersionUpdateInstallState st = version_update_install_state();
+    if (st == VERSION_UPDATE_INSTALL_FAILED) {
+        if (L->update_choice == 0) {
+            char latest[48], url[256];
+            if (version_update_get(latest, sizeof(latest), url, sizeof(url)))
+                platform_open_url(url);
+        }
+        close_update_popup(L);
+        return;
+    }
+    if (L->update_choice == 0) {
+        char latest[48], url[256];
+        if (version_update_get(latest, sizeof(latest), url, sizeof(url)))
+            platform_open_url(url);
+        close_update_popup(L);
+        return;
+    }
+    /* Update now: stage the package in the background; the popup switches to
+     * progress and the main loop restarts once the updater is ready. */
+    version_update_install_start();
 }
 
 static void open_slot_page(Launcher *L, LauncherPage page) {
@@ -2014,15 +2138,61 @@ static void hit_activate(Launcher *L, const Hit *hit) {
             break;
         case HIT_UPDATE_LINK:
             if (L->page == LP_MAIN) {
-                char latest[48], url[256];
-                if (version_update_get(latest, sizeof(latest),
-                                       url, sizeof(url)))
-                    platform_open_url(url);
+                L->update_popup = true;
+                L->update_choice = 0;
+                L->update_hover = false;
+                version_update_install_reset();
+            }
+            break;
+        case HIT_UPDATE_POPUP_ACTION:
+            if (L->update_popup) {
+                L->update_choice = hit->id ? 1 : 0;
+                update_popup_confirm(L);
             }
             break;
         default:
             break;
     }
+}
+
+static bool handle_update_popup_event(Launcher *L, SDL_Event *ev) {
+    if (!L->update_popup) return false;
+    VersionUpdateInstallState st = version_update_install_state();
+    if (st == VERSION_UPDATE_INSTALL_RUNNING ||
+        st == VERSION_UPDATE_INSTALL_READY) {
+        /* Progress modal: ignore input while the package is staged. */
+        return true;
+    }
+    if (ev->type == SDL_KEYDOWN) {
+        switch (ev->key.keysym.sym) {
+            case SDLK_LEFT: case SDLK_UP: case SDLK_a: case SDLK_w:
+                L->update_choice = 0;
+                break;
+            case SDLK_RIGHT: case SDLK_DOWN: case SDLK_d: case SDLK_s:
+                L->update_choice = 1;
+                break;
+            case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
+                update_popup_confirm(L);
+                break;
+            case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                close_update_popup(L);
+                break;
+            default:
+                break;
+        }
+    } else if (ev->type == SDL_MOUSEBUTTONDOWN &&
+               ev->button.button == SDL_BUTTON_LEFT) {
+        int vx, vy;
+        mouse_virtual(L, ev->button.x, ev->button.y, &vx, &vy);
+        int h = hit_test(L, vx, vy);
+        if (h >= 0 && L->hits[h].kind == HIT_UPDATE_POPUP_ACTION)
+            hit_activate(L, &L->hits[h]);
+    } else if (ev->type == SDL_MOUSEBUTTONDOWN &&
+               ev->button.button == SDL_BUTTON_RIGHT) {
+        close_update_popup(L);
+    }
+    /* The modal owns all input while it is open. */
+    return true;
 }
 
 static bool handle_overwrite_event(Launcher *L, SDL_Event *ev) {
@@ -2135,6 +2305,8 @@ static void handle_event(Launcher *L, SDL_Event *ev) {
     if (ev->type == SDL_QUIT) {
         L->start = false;
         L->done = true;
+    } else if (handle_update_popup_event(L, ev)) {
+        /* update modal consumed the event */
     } else if (handle_overwrite_event(L, ev)) {
         /* modal consumed the event */
     } else if (handle_shader_menu_event(L, ev)) {
@@ -2285,6 +2457,17 @@ static void poll_pads(Launcher *L) {
         uint32_t newly = mask & ~L->pad_prev[i];
         L->pad_prev[i] = mask;
         if (!newly) continue;
+        if (L->update_popup) {
+            VersionUpdateInstallState st = version_update_install_state();
+            if (st == VERSION_UPDATE_INSTALL_RUNNING ||
+                st == VERSION_UPDATE_INSTALL_READY)
+                continue;
+            if (newly & (1u | 4u)) L->update_choice = 0;
+            if (newly & (2u | 8u)) L->update_choice = 1;
+            if (newly & 16u) update_popup_confirm(L);
+            if (newly & 32u) close_update_popup(L);
+            continue;
+        }
         if (L->confirm_overwrite) {
             if (newly & (1u | 4u)) L->confirm_choice = 0;
             if (newly & (2u | 8u)) L->confirm_choice = 1;
@@ -2448,6 +2631,14 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
         while (SDL_PollEvent(&ev)) handle_event(&L, &ev);
         poll_pads(&L);
         if (L.done) break;
+        if (L.update_popup &&
+            version_update_install_state() == VERSION_UPDATE_INSTALL_READY) {
+            if (version_update_install_restart()) {
+                L.start = false;
+                L.done = true;
+                break;
+            }
+        }
         if (L.music_started) platform_launcher_music_pump();
 
         /* Apply live option changes before measuring the window, since display

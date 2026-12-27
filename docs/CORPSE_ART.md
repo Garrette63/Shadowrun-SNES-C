@@ -1,16 +1,24 @@
 # Custom Enemy Corpse Artwork Workflow
 
-This document records the process used to build the animated Massive Orc
-corpse and explains how to repeat it for other enemies. It covers the stock
-corpse format, palette selection, enemy sprite extraction, animation design,
-safe ROM placement, runtime hooks, and verification.
+This document records the process used to build the animated enemy corpses.
+Every enemy actor type that leaves a body now uses custom lying corpse art:
+the hand-authored Massive Orc art is art set 0, and the other 151 distinct
+enemy sprite art sets (covering all 239 non-empty enemy sprite kinds) are
+generated from the living front/back sprites. It covers the stock corpse format, palette
+selection, enemy sprite extraction, animation design, safe ROM placement,
+runtime hooks, and verification.
 
 The implementation lives in:
 
-- `tools/shadowrun_corpse_art.h` — generated frame record, piece list, tile
-  blocks, and per-animation-step tile words.
+- `tools/shadowrun_corpse_art.h` — hand-authored Massive Orc frame record,
+  piece list, tile blocks, and per-animation-step tile words (art set 0).
+- `tools/shadowrun_enemy_corpse_art.h` — generated tile blocks for the other
+  151 enemy art sets plus the actor-kind → art-set/palette-key table.
+- `tools/gen_enemy_corpse_art.py` — reproducible generator for the generated
+  header (reads the ROM actor definition table and valid enemy sprite kinds).
 - `tools/shadowrun_native.c` — actor→corpse mapping, spawn/frame redirects,
-  in-memory ROM installer, and the `$80:ABBC` per-object animation wrapper.
+  in-memory ROM installer, per-object `$80:ABBC`/`$80:B1DB` wrappers, and the
+  `$81:A914` virtual tile-upload wrapper.
 
 ---
 
@@ -22,11 +30,12 @@ generic lying corpse); script `$0152` uses static frame 2; actor type `$1936` /
 script `$0282` uses frame 1 for the animated blood pool.
 
 The current implementation repurposes **kind `$0099` frame 1** as the custom
-Massive Orc corpse and redirects actor type `$1936` to frame 0, restoring its
-original frame-1 extents/z values. Stock frames 0 and 2 are untouched.
+animated enemy corpse frame and redirects actor type `$1936` to frame 0,
+restoring its original frame-1 extents/z values. Stock frames 0 and 2 are
+untouched.
 
-For a Massive Orc actor (`s_corpse_defs[]` entry with
-`corpse_frame == SR_CORPSE_MASSIVE_ORC_FRAME`):
+For any mapped enemy actor (`s_corpse_defs[]` entry with
+`corpse_frame == SR_CORPSE_CUSTOM_FRAME`):
 
 1. Spawn/frame wrappers (`$80:A7C2` and `$80:D12C`) record the variant and
    redirect frame requests 0/2 to custom frame 1.
@@ -37,6 +46,9 @@ For a Massive Orc actor (`s_corpse_defs[]` entry with
    slot's four tile words from `$120C` (the animation word offset).
 4. The engine queues/uploads the selected 64-byte tile blocks and builds OAM
    entries from the same linked-list nodes.
+5. The `$81:A914` tile-upload wrapper drains the queue; generated corpse
+   blocks use virtual source bank ranges and are served from
+   `s_enemy_corpse_tiles` instead of ROM.
 
 The frame's OAM attributes, palette, and cell ordering all come from the frame
 record and piece-list trailer, not from the tile art itself.
@@ -57,8 +69,13 @@ actor type:
 - offsets 5–6: actor script
 
 Map the enemy's actor types to a corpse variant in `s_corpse_defs[]` in
-`tools/shadowrun_native.c`. All variants currently point at custom frame 1 or
-one of the stock generic frames.
+`tools/shadowrun_native.c`. All mapped variants point at custom frame 1.
+Actor types not in `s_corpse_defs[]` are resolved dynamically from the actor
+definition table at `$8D:B031`, so every enemy that leaves a default body is
+covered. `tools/gen_enemy_corpse_art.py` scans all valid actor kinds in that
+table, groups them by their living front/back piece-list words, and writes the
+actor-kind → art-set/palette-key table in `shadowrun_enemy_corpse_art.h`.
+Re-run the generator after changing a living sprite art set.
 
 ### 2.2 Read the enemy frame header (especially palette key byte 2)
 
@@ -96,10 +113,13 @@ Examples:
 | Massive Orc living enemy (`$000A`) | `$06` | `$8D:F28C` | green armor, pink/tan skin, browns, gold |
 | Stock generic corpse | `$38` | `$8D:F8CC` | brown/orange body, purple accents |
 
-**To make the corpse match the living enemy, set the custom frame header's
-byte 2 to the enemy frame's byte 2.** The dynamic allocator then loads the
-enemy palette for the corpse regardless of which OBJ palette row number it is
-assigned that frame.
+**To make the corpse match the living enemy, use the enemy frame's byte 2 as
+the corpse's palette key.** The dynamic allocator then loads the enemy palette
+for the corpse regardless of which OBJ palette row number it is assigned that
+frame. Because all custom corpses share frame 1, the native frame/select
+wrappers override the object's `$1264` palette key per actor kind from
+`s_corpse_kind_art[]`; the shared frame header keeps the orc key `$06` as its
+default.
 
 Important: tile data stores **palette indices**, not RGB colors. The corpse
 tile indices must be in the same palette-index space as the enemy art. If the
@@ -107,14 +127,15 @@ art is derived from enemy tile strips, keep the original enemy indices and
 just use the enemy's palette key. Do not remap to the generic corpse palette;
 that palette has no green/pink entries.
 
-For Massive Orc the fixed custom frame header is:
+For Massive Orc the shared custom frame header is:
 
 ```
 1C 0C 06 00 00 00 00 00
 ```
 
 - `1C 0C`: stock 12-step death-remains timing.
-- `06`: living Massive Orc palette key.
+- `06`: default living Massive Orc palette key (overridden per object for
+  other actor kinds).
 - `00 00 00 00 00`: zero X/Y extents and zero Z offset (lying on the floor;
   also prevents a giant cursor target box).
 
@@ -172,18 +193,20 @@ ROM bank `$8D` and `$AA` maps to ROM bank `$8A`.
 
 ### 2.4 Build the animation frames
 
-The Massive Orc implementation uses 32 tile blocks: 16 for the face-up
-variant and 16 for the face-down variant.
+Every corpse art set uses 32 tile blocks: 16 for the face-up variant and 16
+for the face-down variant.
 
 - Face-up: four stages of the left 16x16 half (`L0`..`L3`: clean, light
   static, medium static, heavy static) and four of the right half (`R0`..`R3`).
 - Face-down: four stages of the left half (`FL0`..`FL3`) and four of the right
   half (`FR0`..`FR3`).
 
-Each stage is two 64-byte blocks (top 8 rows and bottom 8 rows), so
-`16 cells * 2 = 32` blocks. The face-up 12-step sequence is encoded in
-`s_massive_orc_corpse_steps[12][4]`, and the face-down sequence in
-`s_massive_orc_corpse_fsteps[12][4]`:
+Each stage is two 64-byte blocks (top 8 rows and bottom 8 rows), stored
+**half-major**: `L0..L3` (blocks 0-7), `R0..R3` (8-15), `FL0..FL3` (16-23),
+`FR0..FR3` (24-31), so `16 cells * 2 = 32` blocks. The hand-authored Massive Orc set (art set 0)
+encodes its 12-step sequence in `s_massive_orc_corpse_steps[12][4]` and
+`s_massive_orc_corpse_fsteps[12][4]`; generated sets use the shared
+`s_corpse_stage_pattern[12][2]` in `shadowrun_native.c`:
 
 ```
 frame 0: L3 R3    frame 4: L3 R1    frame 8:  L2 R0
@@ -199,21 +222,22 @@ horizontal streaks, using only indices that exist in the enemy's palette. Keep
 the silhouette readable in every step; the point is that every animation frame
 shows the enemy corpse, not the generic human corpse.
 
-**Face-down variant.** The face-down art starts from the face-up cell grid and
-applies two deterministic changes to every stage:
+**Generated art sets.** `tools/gen_enemy_corpse_art.py` groups actor kinds by
+their living front/back piece-list words, then for each distinct art set:
 
-1. **Vertical flip** each 16x16 cell (`rows[::-1]`). This corresponds to
-   rolling a body lying on its back over onto its stomach: the long axis
-   (head-right for E) stays unchanged, while the top/bottom limbs swap.
-2. **Convert the bright face/chest skin to green back armor**: remap palette
-   index `8 -> 3` and `9 -> 4`. Keep tan index `7` (hands/limbs), pink indices
-   `5/6`, brown indices `B..E`, and existing green armor `1..4`; the result
-   reads as the orc's armored back rather than a skin-facing chest.
+1. extracts the living front sprite (prefer face 1) for face-up and back
+   sprite (prefer face 5) for face-down, falling back to other non-empty
+   facing slots for sprites that only have four or one direction;
+2. crops to the sprite bounds, rotates 90° clockwise (head right, feet left),
+   and scales down only when needed to fit 32×14; small sprites are never
+   upscaled, so the corpse is never larger than the living enemy;
+3. builds the four glitch stages per half and encodes the 32 blocks.
 
-Applying this transform to `L0..L3` and `R0..R3` produces `FL0..FL3` and
-`FR0..FR3`; encode their top/bottom blocks into the second set of 16 tile
-blocks. No extra blocks are needed for west-facing poses: W swaps the two
-cells and sets the `0x40` H-flip flag on whichever face variant is active.
+The Massive Orc art set (0) keeps its hand-authored face-down transform:
+vertical-flip each 16×16 cell and remap bright skin indices `8 -> 3`, `9 -> 4`
+to green back armor. Generated sets use the enemy's own back sprite instead.
+No extra blocks are needed for west-facing poses: W swaps the two cells and
+sets the `0x40` H-flip flag on whichever face variant is active.
 
 **Directional poses.** The orc corpse has two horizontal lying directions
 selected from the corpse object's facing direction `$11B4`, each available in
@@ -306,7 +330,8 @@ slot in the frame-data bank.
 
 Do not overwrite live sprite data. The previous `$94:9D80..$9E40` patch was
 actually referenced by another sprite kind; the current implementation moved
-the art to zero-filled padding gaps and unreferenced tile blocks:
+the hand-authored Massive Orc art to zero-filled padding gaps and
+unreferenced tile blocks:
 
 - Face-up 16 blocks: `$8D:EC80, ECC0, ED00, ED40, ED80, EDC0, EE00, EE40,
   EE80, EEC0, EF00, EF40` (12 blocks), `$8D:D600, D640, D680` (3), `$8A:8080`
@@ -315,7 +340,14 @@ the art to zero-filled padding gaps and unreferenced tile blocks:
   and `$91:B100, B140, B180, B1C0, B200, B240, B280, B2C0, B300, B340, B380,
   B3C0` (12 unreferenced tile blocks in bank `$91`).
 
-To find safe blocks for a new enemy:
+Generated enemy art does **not** need new ROM destinations. Its tile words use
+virtual source bank ranges allocated from free tile-word space; the generator
+writes the range table into `shadowrun_enemy_corpse_art.h`. The `$81:A914`
+tile-upload wrapper recognizes those ranges and serves the 64-byte blocks from
+`s_enemy_corpse_tiles` before writing VRAM. `tools/gen_enemy_corpse_art.py`
+verifies that no live piece list uses any allocated `(bank, block)` range.
+
+To find safe blocks for a new hand-authored art set:
 
 1. Enumerate all kind frame lists and parse every valid piece-list pointer.
 2. Mark all referenced tile blocks `(bank, addr)`.
@@ -381,8 +413,9 @@ piece-list slot:
    - reads the piece-list trailer for bounds/grid/flags and builds OAM entries.
 
 Both call `sr_corpse_select_art(slot)` before the original routine. It checks
-the slot is a mapped Massive Orc corpse (`s_corpse_variants`, kind `$0099`,
-frame 1), computes:
+the slot is a mapped enemy corpse (`s_corpse_variants`, kind `$0099`, frame 1),
+looks up the actor kind's art set and living palette key in
+`s_corpse_kind_art[]`, writes the palette key to `$1264 + slot`, and computes:
 
 ```c
 step = clamp(((off - 0x08) >> 1), 0, 11);
@@ -392,13 +425,17 @@ face = s_corpse_face_down[slot/2] ? 1 : 0;
 pose = face * 2 + dir_pose;          // 0=E-up,1=W-up,2=E-down,3=W-down
 ```
 
-and calls `sr_corpse_set_piece_pose(pose, step)`, which rewrites all 14 bytes
-of the shared piece-list slot: count, four tile words from the pose's step
-table (swapping the two cells for W), and the 5-byte pose trailer.
+and calls `sr_corpse_set_piece_pose(art_set, pose, step)`, which rewrites all
+14 bytes of the shared piece-list slot: count, four tile words from the art
+set's pose/step table (swapping the two cells for W), and the 5-byte pose
+trailer. Art set 0 uses the hand-authored orc step tables; generated art sets
+compute virtual tile words from `s_corpse_stage_pattern` and the art set's
+32-block base.
 
-- Each pose/step points at distinct static tile blocks, so queued uploads
-  reference different tile data even when several corpses with different
-  directions/faces animate in the same frame.
+- Each pose/step points at distinct tile blocks, so queued uploads reference
+  different tile data even when several corpses with different
+  directions/faces/art sets animate in the same frame. Generated blocks use
+  the virtual bank ranges and are served by the `$81:A914` upload wrapper.
 - The face variant is chosen once at spawn (`s_corpse_face_down[slot/2]`) by a
   50/50 PRNG roll that mixes slot, victim coordinates, facing direction, and
   the SNES frame counter into `s_corpse_face_rng`; the flag and direction are
@@ -408,8 +445,9 @@ table (swapping the two cells for W), and the 5-byte pose trailer.
   were only updated during animation ticks. The second wrapper at `$80:B1DB`
   rewrites the correct trailer immediately before each object's projection and
   OAM build, so corpses facing different directions coexist correctly.
-- The cache pair `s_corpse_piece_pose` / `s_corpse_piece_step` avoids
-  redundant writes; both are reset by `sr_corpse_art_install()`.
+- The cache triple `s_corpse_piece_art` / `s_corpse_piece_pose` /
+  `s_corpse_piece_step` avoids redundant writes; all three are reset by
+  `sr_corpse_art_install()`.
 - Script `$0152` does not copy the victim's facing direction onto the spawned
   remains, so the spawn wrapper captures it into `s_corpse_dirs[slot/2]`
   (direction + 1, 0 = unset), writes the object field too, and rolls the
@@ -417,18 +455,26 @@ table (swapping the two cells for W), and the 5-byte pose trailer.
   matching prefers a same-coordinate actor slot whose object kind still equals
   the enemy sprite kind; otherwise a stale same-coordinate slot with default
   direction 0 can be selected.
+- The frame wrapper overrides the object's palette key after the frame command
+  runs, because the shared frame-1 header still carries the orc key `$06`;
+  `sr_corpse_select_art()` also rewrites it each frame as a safety net.
+- The art set, pose direction, and face variant are persisted in the corpse
+  object's unused record-pointer field (`$13C4 + slot`, magic bit 15); the
+  living palette key remains in the object's `$1264` field.
+  After a save-state load or process restart the native variant arrays are
+  empty, so `sr_corpse_select_art()` and the frame wrapper decode this metadata
+  and restore the correct corpse art instead of falling back to the stock
+  corpse.
 
-If adding a second custom enemy variant, generalize this table rather than
-hardcoding the Massive Orc data: add per-variant fields for the frame index,
-piece-list offset, step count/table, and block destinations, then make the
-frame wrapper redirect to each variant's frame and the animation wrapper write
-to that variant's piece-list slot. The current frame-1 slot and `$9B:9BC0`
-slot hold the Massive Orc art; a second simultaneous variant needs its own
-frame record and piece-list slot.
+To add a new enemy art set, add its actor kinds to `s_corpse_defs[]` and run
+`tools/gen_enemy_corpse_art.py`; the generator groups kinds by their living
+front/back piece-list words and emits the actor-kind → art-set/palette-key
+table. No new frame record or piece-list slot is needed because all custom
+corpses share frame 1 and the `$9B:9BC0` piece-list slot.
 
 ### 2.9 Verification checklist
 
-For the Massive Orc implementation, the following was verified:
+For the enemy corpse implementation, the following was verified:
 
 1. **Animation progression**: with a probe spawning kind `$0099` / script
    `$0090` against `saves/slot_03.state`, object `$120C` advances
@@ -464,6 +510,13 @@ For the Massive Orc implementation, the following was verified:
 7. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
    scenarios (`5800/5800`, `3000/3000`, `2400/2400`, `10000/10000`,
    `14000/14000`, fallback `0`).
+8. **All enemy kinds**: a probe spawning kind `$0099` / script `$0152` for
+   representative actor types across the 239 non-empty enemy sprite kinds
+   (including actor types outside `s_corpse_defs[]`, resolved dynamically from
+   the actor definition table) verifies frame 1, the expected living palette
+   key from `s_corpse_kind_art[]`, and VRAM upload of the generated art set.
+   A concurrent probe with six different enemy kinds verifies that all art
+   sets upload together in the same frame.
 
 Reusable probe checks:
 
@@ -476,6 +529,155 @@ Reusable probe checks:
   all-zero blocks because they match everywhere;
 - dump CGRAM and compare the selected OBJ palette row to
   `$8D:F1CC + key*32`.
+
+
+### 2.10 Regeneration and validation workflow
+
+Use this end-to-end sequence whenever the generated corpse art, the actor-kind
+mapping, or the shared lying transform changes.
+
+#### A. Regenerate the header
+
+```bash
+python3 tools/gen_enemy_corpse_art.py
+```
+
+The generator reads `Shadowrun (USA).sfc`, scans the actor definition table at
+`$8D:B031`, collects non-empty enemy sprite kinds, groups them by their living
+front/back piece-list words, and writes
+`tools/shadowrun_enemy_corpse_art.h`. With the current ROM it prints:
+
+```
+wrote .../tools/shadowrun_enemy_corpse_art.h (309248 tile bytes, 239 actor kinds, 151 generated art sets, 7 virtual ranges)
+```
+
+The output is deterministic: glitch seeds are derived from the actor kind,
+facing, and stage, so re-running the generator must produce a byte-identical
+header (`git diff --exit-code tools/shadowrun_enemy_corpse_art.h`). Never
+hand-edit the generated header; change the generator instead. If the counts
+change unexpectedly, inspect which actor kinds or art-set signatures changed
+before committing.
+
+The generator performs these steps for every distinct art set:
+
+1. Chooses the living front/back sprites: face 1 / face 5 when they are
+   non-empty, otherwise any available facing slot (this covers the four- and
+   one-direction enemy sprites that previously fell back to the default
+   corpse).
+2. Crops to opaque bounds, rotates 90° clockwise, and fits the result into the
+   32×14 lying area without upscaling.
+3. Builds four glitch stages per face variant (clean, light, medium, heavy
+   static) using palette indices that exist in the enemy palette.
+4. Encodes each stage as four blocks in **half-major order**: `L0..L3`,
+   `R0..R3`, `FL0..FL3`, `FR0..FR3`.
+5. Allocates virtual source-bank ranges from `(low6, block)` pairs that no live
+   piece list references.
+6. Emits the tile bytes, virtual range tables, and actor-kind → art-set /
+   palette-key table.
+
+#### B. Layout self-check
+
+`build_art_set()` now decodes every block it just encoded back through the
+exact runtime layout used by `sr_corpse_set_piece_pose()` and asserts that all
+four stages of both face variants equal the intended grids. A stage-major
+ordering error, swapped top/bottom block, or tile-encoding bug therefore fails
+generation with:
+
+```
+AssertionError: layout round-trip failed for kind $XXXX face index N stage M
+```
+
+Do not remove this assertion or bypass it. For an external spot check, decode
+an art set's blocks from the header using this runtime layout:
+
+```
+face-up:   Lstage = base + stage*2,      Rstage = base + 8 + stage*2
+face-down: FLstage = base + 16 + stage*2, FRstage = base + 24 + stage*2
+base = (art_set - 1) * 32
+```
+
+Each stage is `[top_block, bottom_block]`. Reconstructing clean stage 0
+(`L0` blocks 0/1 + `R0` blocks 8/9, or face-down `FL0` blocks 16/17 + `FR0`
+blocks 24/25) must equal the clean lying base, and stage 3 must equal the
+heavy-glitch grid. The mage (`$006B`) regression was caught this way: the
+runtime layout was correct, but the generator had written `L0,R0,L1,R1...`
+(stage-major) instead of `L0..L3,R0..R3`, producing garbled art and two lower
+halves stacked together.
+
+#### C. Rebuild and run the regression
+
+```bash
+bash tools/phase9_native.sh
+```
+
+This rebuilds `build/srrun_native` and runs the strict-native parity scenarios.
+Expected result:
+
+```
+boot_to_gameplay: 5800/5800 matches, fallback=0
+boot_to_newgame: 3000/3000 matches, fallback=0
+title_cursor_down: 2400/2400 matches, fallback=0
+gameplay_extended: 10000/10000 matches, fallback=0
+gameplay_fuzz2: 14000/14000 matches, fallback=0
+Strict native multi-scenario parity passed.
+```
+
+Also run `git diff --check` before finishing to catch whitespace problems in
+the touched docs/headers.
+
+#### D. Focused runtime probes
+
+Run focused spawn probes per kind. A passing line reports the custom corpse
+kind/frame, expected palette key, nonzero generated art set, and VRAM upload:
+
+```
+PASS kind=006B type=0188 actor=00 obj=52 okind=0099 frame=0001 key=0022 expkey=22 art=90 off=000A vram=1
+```
+
+Useful checks after a generator change:
+
+- mage `$006B` (actor type `$0188`) and robed enemy `$0059` (type `$098B`);
+- previously-skipped kinds such as `$0001`, `$0023`, `$0065`, `$004B`,
+  `$00B2`, `$00E8`;
+- a large/orc kind and a small single-direction sprite;
+- save/load: spawn a corpse, save/load or restart the native process, and
+  verify the art set/pose/face metadata is restored from `$13C4 + slot` and
+  not reset to the stock corpse.
+
+When using a multi-kind probe loop, note that spawning many actors in one
+process can eventually trip an unrelated missing native routine (`$807C7C`)
+for a later kind. Run `ONLY_KIND=0x...` individually to isolate corpse checks
+instead of treating that crash as a corpse-art failure. Probes restore their
+save slot; confirm no save file was unintentionally left modified.
+
+#### E. In-game visual sign-off
+
+Relaunch `build/srrun_native` (or `tools/play_native.sh`) and test **new
+kills**, because pre-existing default corpses in old saves are not converted.
+Confirm:
+
+- non-orc enemies show their own full body, not the generic human corpse;
+- the mage and robed enemies show one complete body, not stacked or scrambled
+  halves;
+- small enemies are not enlarged/stretched, and no corpse exceeds the living
+  sprite bounds;
+- face-up, face-down, east-facing, and west-facing poses all look correct;
+- killing several enemies in the same area keeps each corpse's own art and
+  palette;
+- loading a save state preserves the corpse art of previously killed enemies.
+
+#### F. Troubleshooting generated corpse art
+
+| Symptom | Likely cause | Fix / check |
+|---|---|---|
+| Garbled body, mixed top/bottom, or two halves stacked | Generated blocks written in stage-major order instead of half-major | Keep generator loops half-then-stage; run the `build_art_set()` round-trip assertion and inspect decoded stage 0 |
+| Missing lower half, split sprite, odd color artifacts | A 16×16 cell encoded as only the top 8-row block | Encode both blocks per stage cell; assert `len(blocks) == 32` and each block is 64 bytes |
+| Corpse larger than the living enemy or mage stretched | Upscaling the rotated sprite into the 32×16 cell | Use `target_w = min(32, rw)`, `target_h = min(14, rh)` and center; never upscale |
+| Enemy still shows the stock generic corpse | Actor kind missing from `s_corpse_kind_art[]`, or kind has only non-1/non-5 faces | Confirm actor type/kind from `$8D:B031`; check generator's face fallback and mapping table |
+| Corpse has wrong colors | Palette key differs from the living frame header byte 2, or art uses indices outside the palette | Compare `expkey` in probe output with `s_corpse_kind_art[]`; keep living palette indices and override `$1264` |
+| Corpse reverts to stock after reload/restart | Metadata not persisted or decoded from the object slot | Check `$13C4 + slot` magic/art/pose/face fields in save/load probe; old saves created before metadata persistence are not retroactive |
+| Corpse missing or wrong direction after a kill | Spawn wrapper matched a stale same-coordinate actor slot | Prefer the actor whose object kind still equals the victim kind; capture `$11B4` at spawn (pitfall 14) |
+| VRAM probe reports `vram=0` | Virtual range mapping or tile-upload wrapper mismatch | Compare `s_enemy_corpse_virtual_*` ranges with `sr_corpse_virtual_word()` and the `$81:A914` wrapper; confirm block index is inside a range and `data_index < art_sets * 32` |
 
 
 ---
@@ -494,7 +696,9 @@ Reusable probe checks:
    orc needs `22 0E 12 00 00`).
 5. **Colors are dynamic palette indices, not fixed RGB**. Match the enemy by
    setting the frame header byte 2 to the enemy's palette key; do not assume
-   the corpse uses palette row 1 or the generic corpse palette.
+   the corpse uses palette row 1 or the generic corpse palette. Because all
+   custom corpses share frame 1, the native frame/select wrappers override the
+   object's `$1264` palette key per actor kind.
 6. **Tile words can point at mirrored ROM banks.** Banks `$A0..` wrap in
    1 MB LoROM; verify the file offset formula rather than assuming bank
    `$8D` can only be addressed as `$8D`.
@@ -532,10 +736,26 @@ Reusable probe checks:
     first 8 rows leaves the trailing bottom blocks empty and produces split,
     stacked, or yellow-artifact sprites even though the first blocks look
     valid; assert the tile array is exactly `block_count * 64` bytes.
-16. **Face-down art must flip all 16 rows of each cell, then remap the skin
-    indices.** Flipping only 8 rows or relying on OAM V-flip changes nothing
-    useful: OAM V-flip is already the horizontal-axis flip for W cells and does
-    not replace the full vertical roll used for the face-down variant. Apply
-    the vertical flip plus `8 -> 3`, `9 -> 4` remap to every stage so the
-    face-down animation matches the face-up glitch cycle.
+16. **The hand-authored orc face-down art flips all 16 rows of each cell, then
+    remaps the skin indices.** Flipping only 8 rows or relying on OAM V-flip
+    changes nothing useful: OAM V-flip is already the horizontal-axis flip for
+    W cells and does not replace the full vertical roll used for the orc
+    face-down variant. Apply the vertical flip plus `8 -> 3`, `9 -> 4` remap to
+    every orc stage. Generated art sets instead use the enemy's own back sprite
+    (face 5), so no skin remap is needed.
+17. **Generated tile blocks do not need ROM destinations.** Use virtual source
+    bank ranges allocated from free tile-word space; the `$81:A914` tile-upload
+    wrapper substitutes `s_enemy_corpse_tiles` before writing VRAM. Verify the
+    virtual ranges do not collide with any live piece-list tile word (the
+    generator does this).
+18. **Native variant arrays are not part of the SNES save state.** Persist the
+    art set/palette/direction/face metadata in the corpse object slot (the
+    unused `$13C4 + slot` record-pointer field) so loading a save or restarting
+    the process does not drop existing corpses back to the stock art.
+19. **Generated block order must match the runtime layout.** Blocks are
+    half-major: `L0..L3` (blocks 0-7), `R0..R3` (8-15), `FL0..FL3` (16-23),
+    `FR0..FR3` (24-31). Writing stage-major (`L0,R0,L1,R1...`) makes the
+    runtime combine mismatched halves/stages and produces garbled corpses or
+    stacked body halves. `build_art_set()` now round-trips every encoded set
+    through this layout and asserts equality before writing the header.
 

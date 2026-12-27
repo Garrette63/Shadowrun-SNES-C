@@ -55,6 +55,11 @@ bool platform_show_launcher(void);
  * mode. */
 bool platform_open_url(const char *url);
 
+/* Resolve the full path of the running executable. Returns out on success,
+ * NULL when the platform cannot report it. Used by the launcher's self-update
+ * to replace the right binary and restart it. */
+const char *platform_executable_path(char *out, size_t out_size);
+
 /* Startup launcher music and asset lookup -------------------------------- */
 /* Resolve a project-relative asset under enhanced/ from the working directory
  * or beside the executable. Returns out on success, NULL if not found. */

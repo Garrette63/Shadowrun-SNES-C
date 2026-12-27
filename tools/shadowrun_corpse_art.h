@@ -1,11 +1,14 @@
 /* Custom Massive Orc corpse artwork (twelve-step animation, face-up/face-down, E/W poses).
  *
+ * This is art set 0 of the generalized enemy corpse system.  Generated art
+ * for every other enemy sprite kind lives in shadowrun_enemy_corpse_art.h;
+ * the native layer selects the art set and living palette key per actor kind.
+ *
  * Object kind $0099 is the stock "death remains" kind.  Frame 0 holds
  * the directional death remains/blood pool tables and frame 2 holds the
  * static generic lying human corpse; both are left untouched.  Frame 1
  * (stock animated blood-pool actor type $1936 / script $0282) is
- * repurposed as a custom Massive Orc corpse animation for the Massive
- * Orc actor types (stock sprite kinds $000A/$0061).
+ * repurposed as the custom animated enemy corpse frame.
  *
  * The replacement frame keeps the stock twelve-step death-remains timing
  * (header bytes 1C 0C), uses the living Massive Orc enemy palette key
