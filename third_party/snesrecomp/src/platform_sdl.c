@@ -180,6 +180,95 @@ static void enhanced_sound_process(const int16_t *in, int16_t *out, int frames) 
     }
 }
 
+/* Enemy death sound profiles: all standard enemy deaths share the scripted
+ * SPC death effect (script sound index 0x0A -> mapped SPC entry 0x0C).  The
+ * game layer marks Orc/Troll corpse spawns so this host layer can make only
+ * those enemies' death sound playthroughs louder and/or deeper:
+ *   - Orc:   pitch -20% (~4 semitones), positioned L/R volume +1.5x.
+ *   - Troll: pitch -50% (one octave / ~12 semitones), L/R volume +1.75x
+ *            (a bit louder and much deeper than Orcs).
+ * Volume scales clamp at the 7-bit voice maximum (0x7F).  The temporary ARAM
+ * edits are restored once the SPC driver consumes the command. */
+#define ENEMY_DEATH_SFX_ID            0x0Cu
+#define ENEMY_DEATH_PROFILE_ORC       1u
+#define ENEMY_DEATH_PROFILE_TROLL     2u
+#define ORC_DEATH_PITCH_NUM           4u
+#define ORC_DEATH_PITCH_DEN           5u
+#define ORC_DEATH_VOL_NUM             3u
+#define ORC_DEATH_VOL_DEN             2u
+#define TROLL_DEATH_PITCH_NUM         1u
+#define TROLL_DEATH_PITCH_DEN         2u
+#define TROLL_DEATH_VOL_NUM           7u
+#define TROLL_DEATH_VOL_DEN           4u
+
+static bool     s_enemy_death_tweak_active = false;
+static uint16_t s_enemy_death_pitch_addr = 0;
+static uint8_t  s_enemy_death_pitch_lo = 0;
+static uint8_t  s_enemy_death_pitch_hi = 0;
+static uint8_t  s_enemy_death_vol_l = 0;
+static uint8_t  s_enemy_death_vol_r = 0;
+
+static void enemy_death_sound_restore(void) {
+    if (!s_enemy_death_tweak_active) return;
+    Snes *sn = snesrecomp_get_snes();
+    if (sn && sn->apu && s_enemy_death_pitch_addr >= 2u) {
+        sn->apu->ram[s_enemy_death_pitch_addr] = s_enemy_death_pitch_lo;
+        sn->apu->ram[s_enemy_death_pitch_addr + 1u] = s_enemy_death_pitch_hi;
+        sn->apu->ram[0x29] = s_enemy_death_vol_l;
+        sn->apu->ram[0x2A] = s_enemy_death_vol_r;
+    }
+    s_enemy_death_tweak_active = false;
+}
+
+static void enemy_death_sound_apply(int sfx_id, uint8_t profile) {
+    uint32_t pitch_num, pitch_den, vol_num, vol_den;
+    if (profile == ENEMY_DEATH_PROFILE_ORC) {
+        pitch_num = ORC_DEATH_PITCH_NUM;
+        pitch_den = ORC_DEATH_PITCH_DEN;
+        vol_num = ORC_DEATH_VOL_NUM;
+        vol_den = ORC_DEATH_VOL_DEN;
+    } else if (profile == ENEMY_DEATH_PROFILE_TROLL) {
+        pitch_num = TROLL_DEATH_PITCH_NUM;
+        pitch_den = TROLL_DEATH_PITCH_DEN;
+        vol_num = TROLL_DEATH_VOL_NUM;
+        vol_den = TROLL_DEATH_VOL_DEN;
+    } else {
+        return;
+    }
+
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn || !sn->apu) return;
+    uint8_t *aram = sn->apu->ram;
+    uint16_t table = (uint16_t)(aram[0x19] | ((uint16_t)aram[0x1A] << 8));
+    uint32_t entry = (uint32_t)table + (uint32_t)sfx_id * 16u;
+    if (entry + 4u > 0x10000u) return;
+
+    uint8_t lo = aram[entry + 2u];
+    uint8_t hi = aram[entry + 3u];
+    uint16_t pitch = (uint16_t)(lo | ((uint16_t)hi << 8));
+    uint16_t deeper = (uint16_t)(((uint32_t)pitch * pitch_num) / pitch_den);
+    if (deeper == 0u) deeper = 1u;
+    s_enemy_death_pitch_addr = (uint16_t)(entry + 2u);
+    s_enemy_death_pitch_lo = lo;
+    s_enemy_death_pitch_hi = hi;
+    aram[entry + 2u] = (uint8_t)(deeper & 0xFFu);
+    aram[entry + 3u] = (uint8_t)(deeper >> 8);
+
+    uint8_t l = aram[0x29];
+    uint8_t r = aram[0x2A];
+    s_enemy_death_vol_l = l;
+    s_enemy_death_vol_r = r;
+    uint32_t nl = ((uint32_t)l * vol_num) / vol_den;
+    uint32_t nr = ((uint32_t)r * vol_num) / vol_den;
+    if (nl > 0x7Fu) nl = 0x7Fu;
+    if (nr > 0x7Fu) nr = 0x7Fu;
+    if (nl < l) nl = l;
+    if (nr < r) nr = r;
+    aram[0x29] = (uint8_t)nl;
+    aram[0x2A] = (uint8_t)nr;
+    s_enemy_death_tweak_active = true;
+}
+
 const char *platform_asset_path(const char *relative, char *out, size_t out_size) {
     if (!relative || !*relative || !out || out_size == 0) return NULL;
     FILE *f = fopen(relative, "rb");
@@ -1082,6 +1171,17 @@ static void apply_enhanced_music_setting(int enabled) {
  * written.  Returning a different parameter rewrites the command; returning
  * the input leaves the game's original SPC playback untouched. */
 uint16_t platform_game_music_filter(uint8_t cmd, uint16_t param) {
+    /* The previous SPC command's handshake echo has been received by now, so
+     * any temporary enemy death tweak has been consumed by the SPC driver. */
+    enemy_death_sound_restore();
+    if (cmd == 0x05 && (param & 0x00FFu) == ENEMY_DEATH_SFX_ID &&
+        effective_enhanced_sound()) {
+        extern uint8_t sr_enemy_death_sound_take(void) __attribute__((weak));
+        uint8_t profile = sr_enemy_death_sound_take ?
+                          sr_enemy_death_sound_take() : 0u;
+        if (profile != 0u)
+            enemy_death_sound_apply(ENEMY_DEATH_SFX_ID, profile);
+    }
     if (cmd != 0x04 || s_enh_internal_cmd || s_headless) return param;
     if (param == 0) {
         enhanced_music_stop();
@@ -2388,6 +2488,9 @@ void platform_present_frame(const uint8_t *framebuffer) {
 }
 
 void platform_queue_audio(const int16_t *samples, int sample_count) {
+    /* Restore any temporary enemy death tweak after this frame's APU catch-up
+     * consumed the SPC command (headless/scripted runs included). */
+    enemy_death_sound_restore();
     if (s_audio_dev > 0 && samples && sample_count > 0) {
         sync_audio_output_volumes();
         if (s_enh_sync_pending) enhanced_sync_from_apu();

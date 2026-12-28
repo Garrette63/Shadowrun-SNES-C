@@ -12,6 +12,65 @@
 
 extern Snes *snesrecomp_get_snes(void);
 
+/* Enemy death sound pending markers (Options -> Enhanced Sound).
+ *
+ * Every standard enemy death plays the same scripted SPC death effect, so
+ * the sound layer cannot tell enemy species apart from the SFX command alone.
+ * When an Orc or Troll corpse object spawns, record a pending death effect
+ * tagged with its sound profile; the platform sound layer consumes it on the
+ * next matching SPC script-SFX command and temporarily makes that single
+ * playthrough louder and/or deeper. */
+#define SR_DEATH_SOUND_WINDOW       12u
+#define SR_DEATH_SOUND_QUEUE_MAX    4u
+#define SR_DEATH_SOUND_ORC          1u
+#define SR_DEATH_SOUND_TROLL        2u
+#define SR_TROLL_ENEMY_KIND         0x0058u
+
+typedef struct {
+    uint8_t profile;
+    uint32_t frame;
+} SrDeathSoundPending;
+
+static SrDeathSoundPending s_death_sound_pending[SR_DEATH_SOUND_QUEUE_MAX];
+static uint8_t s_death_sound_pending_count = 0;
+
+static void sr_death_sound_prune(uint32_t frame) {
+    uint8_t keep = 0;
+    for (uint8_t i = 0; i < s_death_sound_pending_count; i++) {
+        if (frame <= s_death_sound_pending[i].frame + SR_DEATH_SOUND_WINDOW) {
+            if (keep != i) s_death_sound_pending[keep] = s_death_sound_pending[i];
+            keep++;
+        }
+    }
+    s_death_sound_pending_count = keep;
+}
+
+static void sr_death_sound_mark(uint8_t profile) {
+    Snes *sn = snesrecomp_get_snes();
+    uint32_t frame = sn ? sn->frames : 0u;
+    sr_death_sound_prune(frame);
+    if (s_death_sound_pending_count >= SR_DEATH_SOUND_QUEUE_MAX) return;
+    SrDeathSoundPending *entry =
+        &s_death_sound_pending[s_death_sound_pending_count++];
+    entry->profile = profile;
+    entry->frame = frame;
+}
+
+/* Consume the oldest pending enemy death effect; returns 0 for none, or one
+ * of the SR_DEATH_SOUND_* profiles.  Called by the platform when the mapped
+ * enemy-death SPC effect command is delivered. */
+uint8_t sr_enemy_death_sound_take(void) {
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return 0u;
+    sr_death_sound_prune(sn->frames);
+    if (s_death_sound_pending_count == 0u) return 0u;
+    uint8_t profile = s_death_sound_pending[0].profile;
+    for (uint8_t i = 1; i < s_death_sound_pending_count; i++)
+        s_death_sound_pending[i - 1] = s_death_sound_pending[i];
+    s_death_sound_pending_count--;
+    return profile;
+}
+
 /* In-game title/main menu fallback state.  The title front-end runs from the
  * NMI renderer routine $81E66F every frame while its menu is up; $81F267 is
  * dispatched by the boot flow immediately after the title routine returns
@@ -1222,6 +1281,18 @@ static void sr_corpse_spawn_wrapper(void) {
                 }
             }
         }
+    }
+
+    /* Mark the pending death effect before calling the original spawn
+     * routine: the lifted function can yield at a frame boundary, in which
+     * case code after the call would not run.  The death script queues the
+     * shared enemy death effect on the same/next frame.  Art set 0 is the
+     * large Orc enemy; actor kind $0058 is the large Troll (Troll Decker). */
+    if (victim_art) {
+        if (victim_art->art_set == 0u)
+            sr_death_sound_mark(SR_DEATH_SOUND_ORC);
+        else if (victim_kind == SR_TROLL_ENEMY_KIND)
+            sr_death_sound_mark(SR_DEATH_SOUND_TROLL);
     }
 
     if (gen_80A7C2) gen_80A7C2();

@@ -21,7 +21,7 @@ extern "C" {
 /* Fallback build version when no tag/override was provided at configure time.
  * Keep in sync with the latest GitHub release tag. */
 #ifndef SHADOWRUN_VERSION
-#define SHADOWRUN_VERSION "v1.0.26"
+#define SHADOWRUN_VERSION "v1.0.27"
 #endif
 
 /* GitHub project whose releases are checked. */

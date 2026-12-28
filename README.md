@@ -93,7 +93,7 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.26`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.27`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
@@ -139,6 +139,15 @@ created `extracted_data/` with its ROM bank files.
   bass boost (+3.8 dB around 180 Hz). The enhanced MP3 soundtrack is mixed after
   this stage, so it is not bass-boosted or double-lifted; SFX and any original
   SPC music (Enhanced Music off / unmatched tracks) get the enhancement.
+  While Enhanced Sound is on, large Orc enemies (living sprite art set 0:
+  actor kinds `$000A/$0061/$0063/$00D4`) and the large Troll enemy (actor kind
+  `$0058`, Troll Decker) get louder, deeper death sounds for that one
+  playthrough: the Orc death effect is pitched 20% lower (about four semitones)
+  with positioned L/R volume raised 1.5x, while the Troll death effect is
+  pitched one octave lower (50%) and raised 1.75x — a bit louder and much
+  deeper than the Orcs. Volumes clamp at the voice maximum. Other enemies keep
+  the standard death sound, and the temporary APU edits restore immediately
+  after the effect starts.
   **Options → MUSIC VOL / SOUND VOL** provide separate 0–100% sliders
   (persisted as `music_volume=` and `sound_volume=` in `smk_config.ini`).
   Music volume controls the enhanced MP3s, the original SPC music when Enhanced
