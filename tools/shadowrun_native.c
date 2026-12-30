@@ -1584,13 +1584,109 @@ static void sr_corpse_anim_wrapper(void) {
     if (gen_80ABBC) gen_80ABBC();
 }
 
+/* Actor screen projection uses quarter-pixel world coordinates but floors the
+ * actor world term and camera scroll separately.  When an actor advances in
+ * half-pixel steps while the camera scroll steps in whole pixels, the two
+ * floors carry on different frames and the OAM position can toggle by 1px.
+ *
+ * Smooth only the OAM output: compute a per-slot hysteresis-corrected pixel
+ * from the stock actor fields and camera, then apply that 1px-scale delta in
+ * the OAM write helpers.  Actors whose world term did not change follow the
+ * background floor exactly (no deadband), so idle actors track scroll in both
+ * directions; only moving/animating sprites are damped.  Never modify actor
+ * fields or projection branch inputs, so $80:B1DB timing/cycles and game logic
+ * stay byte-identical.
+ * Enabled for live play only; SMK_SPRITE_ROUND=1/0 forces it on/off. */
+static int s_proj_dx;
+static int s_proj_dy;
+static bool s_proj_active;
+
+static bool sr_proj_round_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *ev = getenv("SMK_SPRITE_ROUND");
+        if (ev && *ev) mode = atoi(ev) != 0;
+        else mode = sr_live_timing_enabled();
+    }
+    return mode != 0;
+}
+
+static int sr_proj_floor_div4(int v) {
+    return (v >= 0) ? (v >> 2) : -(((-v) + 3) >> 2);
+}
+
+static void sr_proj_begin(uint16_t slot) {
+    s_proj_active = false;
+    s_proj_dx = 0;
+    s_proj_dy = 0;
+    if (!sr_proj_round_enabled()) return;
+    uint8_t *w = bus_get_wram();
+    Snes *sn = snesrecomp_get_snes();
+    if (!w || !sn || !sn->cart || !sn->cart->rom) return;
+    if (slot >= 0x58u || (slot & 1u) != 0u) return;
+    uint16_t tr = sr_wram_rd16(w, 0x3F5Cu + slot);
+    if (tr == 0u) return;
+    uint8_t tbank = (tr & 0x8000u) ? 0x9Cu : 0x9Bu;
+    uint32_t toff = ((uint32_t)(tbank & 0x7Fu) << 15) |
+                    (uint32_t)(tr & 0x7FFFu);
+    if (toff + 2u > sn->cart->romSize) return;
+    int xoff = sn->cart->rom[toff];
+    int yoff = sn->cart->rom[toff + 1u];
+    uint16_t xraw = sr_wram_rd16(w, 0x0E44u + slot);
+    uint16_t x2raw = sr_wram_rd16(w, 0x0E9Cu + slot);
+    uint16_t yraw = sr_wram_rd16(w, 0x0F4Cu + slot);
+    uint16_t zraw = sr_wram_rd16(w, 0x0EF4u + slot);
+    int camx = (int)(sr_wram_rd16(w, 0x0CE0u) >> 2);
+    int camy = (int)(sr_wram_rd16(w, 0x0CE2u) >> 2);
+    int wh = 0x0600 + (int)x2raw - (int)xraw - 2 * xoff;
+    int wv = 0x0C00 - (int)yraw - (int)zraw - 2 * yoff;
+    int qx = wh - (camx << 2);
+    int qy = wv - (camy << 2);
+    int base_x = sr_proj_floor_div4(qx);
+    int base_y = sr_proj_floor_div4(qy);
+    if (base_x < -256 || base_x > 600 || base_y < -256 || base_y > 400)
+        return;
+    unsigned idx = (unsigned)slot >> 1;
+    static int16_t s_px[44], s_py[44];
+    static int16_t s_pwx[44], s_pwy[44];
+    static uint8_t s_valid[44];
+    int px, py;
+    bool same_world_x = (s_valid[idx] & 4u) && (s_pwx[idx] == (int16_t)wh);
+    bool same_world_y = (s_valid[idx] & 8u) && (s_pwy[idx] == (int16_t)wv);
+    if (!(s_valid[idx] & 1u) || same_world_x) px = base_x;
+    else {
+        px = s_px[idx];
+        int diff = qx - (px << 2);
+        if (diff > 3) px = (base_x > px + 1) ? base_x : px + 1;
+        else if (diff < -3) px = (base_x < px - 1) ? base_x : px - 1;
+    }
+    if (!(s_valid[idx] & 2u) || same_world_y) py = base_y;
+    else {
+        py = s_py[idx];
+        int diff = qy - (py << 2);
+        if (diff > 3) py = (base_y > py + 1) ? base_y : py + 1;
+        else if (diff < -3) py = (base_y < py - 1) ? base_y : py - 1;
+    }
+    s_valid[idx] |= 0x0Fu;
+    s_px[idx] = (int16_t)px;
+    s_py[idx] = (int16_t)py;
+    s_pwx[idx] = (int16_t)wh;
+    s_pwy[idx] = (int16_t)wv;
+    s_proj_dx = px - base_x;
+    s_proj_dy = py - base_y;
+    s_proj_active = true;
+}
+
 /* Per-object projection/OAM wrapper.  $80:B1DB is called from the sprite
  * projection loop with Y = object slot; select the pose before it reads the
  * piece-list trailer and builds OAM entries, so multiple corpses at different
  * directions keep their own grid orientation/flip flags. */
 static void sr_corpse_project_wrapper(void) {
-    sr_corpse_select_art(g_cpu.Y);
+    uint16_t actor_slot = g_cpu.Y;
+    sr_corpse_select_art(actor_slot);
+    sr_proj_begin(actor_slot);
     if (gen_80B1DB) gen_80B1DB();
+    s_proj_active = false;
 }
 
 /* Tile-block upload wrapper for $81:A914.  The original routine drains the
@@ -1902,15 +1998,17 @@ static void sr_wide_oam_store_x_common(uint32_t byte_addr, uint16_t native_x) {
     uint32_t sprite = (off - 0x3CE4u) >> 2;
     uint32_t high_off = 0x3EE4u + (sprite >> 2);
     uint8_t x_bit = (uint8_t)(1u << ((sprite & 3u) * 2u));
+    int adjusted_x = (int)(int16_t)native_x +
+                     (s_proj_active ? s_proj_dx : 0);
 
     if (!sr_wide_enabled()) {
         // Preserve native OAM bytes and high-table state exactly; the game's
         // $80B726 path sets legacy negative-X high bits itself.
-        w[off] = (uint8_t)(native_x & 0xFFu);
+        w[off] = (uint8_t)(adjusted_x & 0xFF);
         return;
     }
 
-    int logical = (int)(int16_t)native_x + 48;
+    int logical = adjusted_x + 48;
     if (logical < -16 || logical >= 352) return;
     uint16_t raw;
     if (logical < 0)
@@ -1944,6 +2042,19 @@ void sr_wide_oam_store_x_dp(uint32_t byte_addr, uint16_t dp_addr) {
     uint32_t a = dp_addr & 0x1FFFFu;
     uint16_t native_x = (uint16_t)(w[a] | (w[(a + 1u) & 0x1FFFFu] << 8));
     sr_wide_oam_store_x_common(byte_addr, native_x);
+}
+
+/* B726 OAM Y byte emitter: same bus tick and byte store as the original STA,
+ * with the optional live projection-smoothing delta applied. */
+void sr_wide_oam_store_y(uint32_t byte_addr, uint16_t native_y) {
+    uint8_t *w = bus_get_wram();
+    if (!w) return;
+    int adjusted_y = (int)(native_y & 0xFFu) +
+                     (s_proj_active ? s_proj_dy : 0);
+    recomp_tick_access(byte_addr);
+    uint32_t off = byte_addr & 0x1FFFFu;
+    if (off < 0x3CE4u || off >= 0x3CE4u + 0x200u) return;
+    w[off] = (uint8_t)(adjusted_y & 0xFF);
 }
 
 static bool sr_valid_nmi_handler(uint32_t target) {

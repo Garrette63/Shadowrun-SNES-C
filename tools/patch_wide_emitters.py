@@ -21,6 +21,7 @@ extern uint16_t sr_wide_x_neg_limit(void);
 extern bool sr_wide_x_neg_ok(uint16_t x);
 extern void sr_wide_oam_store_x(uint32_t byte_addr, uint16_t native_x);
 extern void sr_wide_oam_store_x_dp(uint32_t byte_addr, uint16_t dp_addr);
+extern void sr_wide_oam_store_y(uint32_t byte_addr, uint16_t native_y);
 extern bool sr_wide_target_scan_active(void);
 extern int sr_wide_target_cursor_x(void);
 """
@@ -151,6 +152,9 @@ def main():
     sub_line(lines, "/* B768 STA */",
              "g_wr8(_e, (uint8_t)(uint8_t)g_cpu.C);",
              "sr_wide_oam_store_x_dp(_e, (uint16_t)g_dp(0x11));")
+    sub_line(lines, "/* B770 STA */",
+             "g_wr8(_e, (uint8_t)(uint8_t)g_cpu.C);",
+             "sr_wide_oam_store_y(_e, (uint16_t)g_cpu.C);")
 
     # B7A3 ORA applies the legacy negative-X high-table bit when $12 bit7 is
     # set.  The wide OAM helper already encodes X msb, so in Wide View load the

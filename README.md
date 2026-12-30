@@ -93,20 +93,27 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.27`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.28`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
   At launcher startup a one-time background check reads the latest release from
   the project's GitHub page; when a newer release exists, an orange
   **UPDATE AVAILABLE** link (with the new version) appears directly above the
-  build version. Clicking it opens a small dialog offering **RELEASE PAGE**
-  (opens the release in the default browser) or **UPDATE NOW** (downloads the
-  matching Linux/Windows package, replaces only program files, and restarts the
-  game; `saves/`, `smk_config.ini`, `extracted_data/`, and the ROM are left
-  untouched). In a source checkout, **UPDATE NOW** replaces only the built
-  executable. Offline or failed checks show only the build version, and
-  `SMK_NO_UPDATE_CHECK=1` disables the check.
+  build version; when a successful check confirms the build is current,
+  **UP TO DATE** appears in the same spot. Clicking the update link opens a
+  small dialog offering **RELEASE PAGE** (opens the release in the default
+  browser) or **UPDATE NOW** (downloads the matching Linux/Windows package,
+  replaces only program files, and restarts the game; `saves/`,
+  `smk_config.ini`, `extracted_data/`, and the ROM are left untouched). In a
+  source checkout, **UPDATE NOW** replaces only the built executable. Offline
+  or failed checks show only the build version, and `SMK_NO_UPDATE_CHECK=1`
+  disables the check.
+  Moving and animated field sprites are rounded to the nearest displayed pixel
+  during scrolling so diagonal/subpixel movement does not alternate by 1px
+  against the floor (idle sprites still follow the background scroll exactly).
+  This smooths Kitsune's walk and other moving/attacking actors without changing
+  sprite art; `SMK_SPRITE_ROUND=0` disables it for A/B testing.
 
   **Enhanced Soundtrack** replaces matched in-game SPC music with the MP3s in
   `enhanced/Soundtrack/`, selected from **Options → Enhanced Music** (default

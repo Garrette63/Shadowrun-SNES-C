@@ -1258,7 +1258,8 @@ static void render_launcher(Launcher *L) {
         draw_text(c, "KEYBOARD / MOUSE / GAMEPAD READY", VIRTUAL_W / 2, 434, 1, 1,
                   (SDL_Color){88, 132, 163, 255});
         /* Build version follows the GitHub release tag; when a newer release
-         * exists, a clickable "UPDATE AVAILABLE" link opens its release page. */
+         * exists, a clickable "UPDATE AVAILABLE" link opens its release page.
+         * A successful check with no newer release shows "UP TO DATE". */
         char build_line[64];
         snprintf(build_line, sizeof(build_line), "NATIVE BUILD %s",
                  version_update_local_version());
@@ -1281,6 +1282,9 @@ static void render_launcher(Launcher *L) {
                 fill_v(c, VIRTUAL_W - 16 - tw, 448, tw, 1, link);
             add_hit(L, VIRTUAL_W - 16 - tw - 4, 437, tw + 8, 13,
                     HIT_UPDATE_LINK, 0);
+        } else if (version_update_is_up_to_date()) {
+            draw_text(c, "UP TO DATE", VIRTUAL_W - 16, 440, 1, 2,
+                      (SDL_Color){106, 214, 160, 255});
         }
     } else if (L->page == LP_OPTIONS) {
         draw_header(c, "OPTIONS", "GAME SETTINGS");

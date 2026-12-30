@@ -5,8 +5,9 @@
  * blocks on the network. The latest release is read from the project's GitHub
  * API (using curl, falling back to wget / PowerShell); when it is newer than
  * the build version, the launcher shows a clickable "Update Available" link
- * that opens the release page. Offline or failed checks simply report no
- * update and leave the build version visible.
+ * that opens the release page. When a successful check confirms the build is
+ * current, the launcher shows "Up To Date" above the build version. Offline or
+ * failed checks simply report no update and leave the build version visible.
  */
 #include "snesrecomp/version_update.h"
 #include "snesrecomp/platform.h"
@@ -61,6 +62,7 @@
 static SDL_mutex *s_lock;
 static int s_state;
 static bool s_available;
+static bool s_up_to_date;
 static char s_latest[SR_UPDATE_VERSION_LEN];
 static char s_url[SR_UPDATE_URL_LEN];
 static char s_asset_url[SR_UPDATE_URL_LEN];
@@ -217,6 +219,7 @@ static int SDLCALL update_check_thread(void *unused) {
     char url[SR_UPDATE_URL_LEN] = {0};
     char asset[SR_UPDATE_URL_LEN] = {0};
     bool available = false;
+    bool up_to_date = false;
     if (body && fetch_latest_release(body, SR_UPDATE_BODY_MAX)) {
         if (json_string(body, "tag_name", latest, sizeof(latest)) &&
             json_string(body, "html_url", url, sizeof(url))) {
@@ -224,6 +227,8 @@ static int SDLCALL update_check_thread(void *unused) {
             if (strcasecmp(latest, local) != 0 &&
                 version_is_newer(local, latest))
                 available = true;
+            else
+                up_to_date = true;
             if (available)
                 find_asset_url(body, SR_UPDATE_ASSET_NAME, asset,
                                sizeof(asset));
@@ -239,6 +244,8 @@ static int SDLCALL update_check_thread(void *unused) {
         snprintf(s_latest, sizeof(s_latest), "%s", latest);
         snprintf(s_url, sizeof(s_url), "%s", url);
         snprintf(s_asset_url, sizeof(s_asset_url), "%s", asset);
+    } else if (up_to_date) {
+        s_up_to_date = true;
     }
     s_state = 2;
     SDL_UnlockMutex(s_lock);
@@ -278,6 +285,14 @@ bool version_update_is_available(void) {
     bool available = (s_state == 2) && s_available;
     SDL_UnlockMutex(s_lock);
     return available;
+}
+
+bool version_update_is_up_to_date(void) {
+    if (!s_lock) return false;
+    SDL_LockMutex(s_lock);
+    bool up_to_date = (s_state == 2) && s_up_to_date && !s_available;
+    SDL_UnlockMutex(s_lock);
+    return up_to_date;
 }
 
 bool version_update_get(char *latest_version, size_t latest_size,

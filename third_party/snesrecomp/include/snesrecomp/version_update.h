@@ -6,7 +6,8 @@
  * -DSHADOWRUN_VERSION=...). The update check fetches the latest release from
  * the project's GitHub API in the background and reports whether a newer
  * release is available, together with its release-page URL for the launcher's
- * clickable "Update Available" link.
+ * clickable "Update Available" link, or whether the build is already up to
+ * date.
  */
 #ifndef SNESRECOMP_VERSION_UPDATE_H
 #define SNESRECOMP_VERSION_UPDATE_H
@@ -21,7 +22,7 @@ extern "C" {
 /* Fallback build version when no tag/override was provided at configure time.
  * Keep in sync with the latest GitHub release tag. */
 #ifndef SHADOWRUN_VERSION
-#define SHADOWRUN_VERSION "v1.0.27"
+#define SHADOWRUN_VERSION "v1.0.28"
 #endif
 
 /* GitHub project whose releases are checked. */
@@ -38,6 +39,10 @@ void version_update_check_start(void);
 
 /* True once a newer GitHub release than the local build is known. */
 bool version_update_is_available(void);
+
+/* True once a successful GitHub release check confirms this build is current.
+ * Offline, failed, or skipped checks report false. */
+bool version_update_is_up_to_date(void);
 
 /* When an update is available, copy the latest release tag (e.g. "v1.0.24")
  * and its GitHub release-page URL (any output may be NULL) and return true.
