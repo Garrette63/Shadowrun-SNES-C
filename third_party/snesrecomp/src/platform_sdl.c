@@ -180,15 +180,77 @@ static void enhanced_sound_process(const int16_t *in, int16_t *out, int frames) 
     }
 }
 
+/* Temporary per-playthrough SFX tweaks (Options -> Enhanced Sound).
+ *
+ * All stock SFX requests are delivered to the SPC driver as command 0x05 with
+ * a 16-bit SFX-table index in the low byte.  The driver reads pitch bytes +2/+3
+ * from its 16-byte ARAM SFX entry and the positioned L/R volume from ARAM
+ * $29/$2A (written by command 0x06 just before command 0x05).  For one single
+ * playthrough we can scale the entry pitch down and the positioned L/R volume
+ * up, then restore both before the next command is delivered (its handshake
+ * echo proves the previous command has already been consumed). */
+static bool     s_sfx_tweak_active = false;
+static uint16_t s_sfx_tweak_pitch_addr = 0;
+static uint8_t  s_sfx_tweak_pitch_lo = 0;
+static uint8_t  s_sfx_tweak_pitch_hi = 0;
+static uint8_t  s_sfx_tweak_vol_l = 0;
+static uint8_t  s_sfx_tweak_vol_r = 0;
+
+static void enhanced_sfx_tweak_restore(void) {
+    if (!s_sfx_tweak_active) return;
+    Snes *sn = snesrecomp_get_snes();
+    if (sn && sn->apu && s_sfx_tweak_pitch_addr >= 2u) {
+        sn->apu->ram[s_sfx_tweak_pitch_addr] = s_sfx_tweak_pitch_lo;
+        sn->apu->ram[s_sfx_tweak_pitch_addr + 1u] = s_sfx_tweak_pitch_hi;
+        sn->apu->ram[0x29] = s_sfx_tweak_vol_l;
+        sn->apu->ram[0x2A] = s_sfx_tweak_vol_r;
+    }
+    s_sfx_tweak_active = false;
+}
+
+static void enhanced_sfx_tweak_apply(int sfx_id, uint32_t pitch_num,
+                                     uint32_t pitch_den, uint32_t vol_num,
+                                     uint32_t vol_den) {
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn || !sn->apu) return;
+    uint8_t *aram = sn->apu->ram;
+    uint16_t table = (uint16_t)(aram[0x19] | ((uint16_t)aram[0x1A] << 8));
+    uint32_t entry = (uint32_t)table + (uint32_t)sfx_id * 16u;
+    if (entry + 4u > 0x10000u) return;
+
+    uint8_t lo = aram[entry + 2u];
+    uint8_t hi = aram[entry + 3u];
+    uint16_t pitch = (uint16_t)(lo | ((uint16_t)hi << 8));
+    uint16_t deeper = (uint16_t)(((uint32_t)pitch * pitch_num) / pitch_den);
+    if (deeper == 0u) deeper = 1u;
+    s_sfx_tweak_pitch_addr = (uint16_t)(entry + 2u);
+    s_sfx_tweak_pitch_lo = lo;
+    s_sfx_tweak_pitch_hi = hi;
+    aram[entry + 2u] = (uint8_t)(deeper & 0xFFu);
+    aram[entry + 3u] = (uint8_t)(deeper >> 8);
+
+    uint8_t l = aram[0x29];
+    uint8_t r = aram[0x2A];
+    s_sfx_tweak_vol_l = l;
+    s_sfx_tweak_vol_r = r;
+    uint32_t nl = ((uint32_t)l * vol_num) / vol_den;
+    uint32_t nr = ((uint32_t)r * vol_num) / vol_den;
+    if (nl > 0x7Fu) nl = 0x7Fu;
+    if (nr > 0x7Fu) nr = 0x7Fu;
+    if (nl < l) nl = l;
+    if (nr < r) nr = r;
+    aram[0x29] = (uint8_t)nl;
+    aram[0x2A] = (uint8_t)nr;
+    s_sfx_tweak_active = true;
+}
+
 /* Enemy death sound profiles: all standard enemy deaths share the scripted
  * SPC death effect (script sound index 0x0A -> mapped SPC entry 0x0C).  The
  * game layer marks Orc/Troll corpse spawns so this host layer can make only
  * those enemies' death sound playthroughs louder and/or deeper:
  *   - Orc:   pitch -20% (~4 semitones), positioned L/R volume +1.5x.
- *   - Troll: pitch -50% (one octave / ~12 semitones), L/R volume +1.75x
- *            (a bit louder and much deeper than Orcs).
- * Volume scales clamp at the 7-bit voice maximum (0x7F).  The temporary ARAM
- * edits are restored once the SPC driver consumes the command. */
+ *   - Troll: pitch -50% (one octave / ~12 semitones), positioned L/R volume +1.75x
+ *            (a bit louder and much deeper than Orcs). */
 #define ENEMY_DEATH_SFX_ID            0x0Cu
 #define ENEMY_DEATH_PROFILE_ORC       1u
 #define ENEMY_DEATH_PROFILE_TROLL     2u
@@ -200,25 +262,6 @@ static void enhanced_sound_process(const int16_t *in, int16_t *out, int frames) 
 #define TROLL_DEATH_PITCH_DEN         2u
 #define TROLL_DEATH_VOL_NUM           7u
 #define TROLL_DEATH_VOL_DEN           4u
-
-static bool     s_enemy_death_tweak_active = false;
-static uint16_t s_enemy_death_pitch_addr = 0;
-static uint8_t  s_enemy_death_pitch_lo = 0;
-static uint8_t  s_enemy_death_pitch_hi = 0;
-static uint8_t  s_enemy_death_vol_l = 0;
-static uint8_t  s_enemy_death_vol_r = 0;
-
-static void enemy_death_sound_restore(void) {
-    if (!s_enemy_death_tweak_active) return;
-    Snes *sn = snesrecomp_get_snes();
-    if (sn && sn->apu && s_enemy_death_pitch_addr >= 2u) {
-        sn->apu->ram[s_enemy_death_pitch_addr] = s_enemy_death_pitch_lo;
-        sn->apu->ram[s_enemy_death_pitch_addr + 1u] = s_enemy_death_pitch_hi;
-        sn->apu->ram[0x29] = s_enemy_death_vol_l;
-        sn->apu->ram[0x2A] = s_enemy_death_vol_r;
-    }
-    s_enemy_death_tweak_active = false;
-}
 
 static void enemy_death_sound_apply(int sfx_id, uint8_t profile) {
     uint32_t pitch_num, pitch_den, vol_num, vol_den;
@@ -235,38 +278,101 @@ static void enemy_death_sound_apply(int sfx_id, uint8_t profile) {
     } else {
         return;
     }
+    enhanced_sfx_tweak_apply(sfx_id, pitch_num, pitch_den, vol_num, vol_den);
+}
 
-    Snes *sn = snesrecomp_get_snes();
-    if (!sn || !sn->apu) return;
-    uint8_t *aram = sn->apu->ram;
-    uint16_t table = (uint16_t)(aram[0x19] | ((uint16_t)aram[0x1A] << 8));
-    uint32_t entry = (uint32_t)table + (uint32_t)sfx_id * 16u;
-    if (entry + 4u > 0x10000u) return;
+/* Gunshot sound profiles (Options -> Enhanced Sound).  The game layer marks
+ * every firearm shot with its stock weapon damage byte and item kind; the
+ * three mapped SPC firearm entries (heavy class 0, light/pistol class 6,
+ * automatic class 1) get a base profile scaled by damage, plus per-weapon
+ * modifiers for the Uzi and the pistol family so stronger guns sound heavier
+ * while same-damage pistols sound distinct.  Damage 3 gets a light lift;
+ * damage 20 (AS-7 Assault Cannon) gets the full deep/loud profile. */
+#define GUN_SOUND_SFX_LIGHT           0x07u
+#define GUN_SOUND_SFX_HEAVY           0x06u
+#define GUN_SOUND_SFX_AUTO            0x24u
+#define GUN_SOUND_DAMAGE_MIN          3u
+#define GUN_SOUND_DAMAGE_MAX          20u
 
-    uint8_t lo = aram[entry + 2u];
-    uint8_t hi = aram[entry + 3u];
-    uint16_t pitch = (uint16_t)(lo | ((uint16_t)hi << 8));
-    uint16_t deeper = (uint16_t)(((uint32_t)pitch * pitch_num) / pitch_den);
-    if (deeper == 0u) deeper = 1u;
-    s_enemy_death_pitch_addr = (uint16_t)(entry + 2u);
-    s_enemy_death_pitch_lo = lo;
-    s_enemy_death_pitch_hi = hi;
-    aram[entry + 2u] = (uint8_t)(deeper & 0xFFu);
-    aram[entry + 3u] = (uint8_t)(deeper >> 8);
+/* Weapon kind IDs from the item kind table ($8C:EFB0 entries); the game layer
+ * resolves these from the firing runner's equipment row.  Special per-weapon
+ * profiles give the Uzi a brighter/less-bassy sound and spread the pistols
+ * across distinct characters while keeping the damage-scaled base curve. */
+#define GUN_KIND_BERETTA              0x00A8u
+#define GUN_KIND_VIPER                0x00A9u
+#define GUN_KIND_ZIPGUN               0x00B6u
+#define GUN_KIND_FICHETTI             0x00CCu
+#define GUN_KIND_WARHAWK              0x00CDu
+#define GUN_KIND_UZI                  0x00EEu
+#define GUN_KIND_COLT_L36             0x0112u
 
-    uint8_t l = aram[0x29];
-    uint8_t r = aram[0x2A];
-    s_enemy_death_vol_l = l;
-    s_enemy_death_vol_r = r;
-    uint32_t nl = ((uint32_t)l * vol_num) / vol_den;
-    uint32_t nr = ((uint32_t)r * vol_num) / vol_den;
-    if (nl > 0x7Fu) nl = 0x7Fu;
-    if (nr > 0x7Fu) nr = 0x7Fu;
-    if (nl < l) nl = l;
-    if (nr < r) nr = r;
-    aram[0x29] = (uint8_t)nl;
-    aram[0x2A] = (uint8_t)nr;
-    s_enemy_death_tweak_active = true;
+static bool gun_sound_is_id(int sfx_id) {
+    return sfx_id == GUN_SOUND_SFX_LIGHT || sfx_id == GUN_SOUND_SFX_HEAVY ||
+           sfx_id == GUN_SOUND_SFX_AUTO;
+}
+
+/* SMK_GUN_SOUND=1/0 forces the gunshot profile on/off (including headless
+ * diagnostics); by default it follows Enhanced Sound in live play only so
+ * scripted parity runs remain unchanged. */
+static int effective_gun_sound(void) {
+    const char *ev = getenv("SMK_GUN_SOUND");
+    if (ev && *ev) return atoi(ev) != 0 ? 1 : 0;
+    return (!platform_is_headless() && effective_enhanced_sound()) ? 1 : 0;
+}
+
+static void gun_sound_apply(int sfx_id, uint16_t weapon_kind, uint8_t damage) {
+    uint32_t d = damage;
+    if (d < GUN_SOUND_DAMAGE_MIN) d = GUN_SOUND_DAMAGE_MIN;
+    if (d > GUN_SOUND_DAMAGE_MAX) d = GUN_SOUND_DAMAGE_MAX;
+    uint32_t t = d - GUN_SOUND_DAMAGE_MIN;
+    /* Base curve: pitch 0.93x at damage 3 down to 0.68x at damage 20;
+     * positioned volume 1.20x at damage 3 up to 1.80x at damage 20. */
+    uint32_t base_pitch = 15810u - 250u * t;  /* / 17000 */
+    uint32_t base_vol = 20400u + 600u * t;    /* / 17000 */
+    /* Per-weapon character modifiers (percent of the base curve). */
+    uint32_t pitch_pct = 100u, vol_pct = 100u;
+    switch (weapon_kind) {
+        case GUN_KIND_UZI:
+            /* Uzi: tighter/brighter SMG -- almost stock pitch (no deep bass),
+             * slightly reduced volume lift; damage 8 gives ~1.01x / 1.32x. */
+            pitch_pct = 118u; vol_pct = 96u;
+            break;
+        case GUN_KIND_BERETTA:
+            /* Standard small pistol baseline (damage 3: 0.93x / 1.20x). */
+            pitch_pct = 100u; vol_pct = 100u;
+            break;
+        case GUN_KIND_ZIPGUN:
+            /* Cheap improvised gun: brighter and lighter (damage 3: ~1.07x / 1.08x). */
+            pitch_pct = 115u; vol_pct = 90u;
+            break;
+        case GUN_KIND_COLT_L36:
+            /* Compact pistol: slightly deeper and a touch stronger than Beretta
+             * (damage 3: ~0.89x / 1.26x). */
+            pitch_pct = 96u; vol_pct = 105u;
+            break;
+        case GUN_KIND_FICHETTI:
+            /* Snappy light pistol: brighter and a little louder than Beretta
+             * (damage 4: ~0.97x / 1.28x). */
+            pitch_pct = 106u; vol_pct = 104u;
+            break;
+        case GUN_KIND_VIPER:
+            /* Heavy-class pistol: deeper and noticeably stronger than Fichetti
+             * (damage 4: ~0.86x / 1.46x). */
+            pitch_pct = 94u; vol_pct = 118u;
+            break;
+        case GUN_KIND_WARHAWK:
+            /* Big-bore pistol: deepest and loudest pistol profile
+             * (damage 6: ~0.80x / 1.63x). */
+            pitch_pct = 90u; vol_pct = 125u;
+            break;
+        default:
+            /* T-250, HK 277, AS-7, and any unknown firearm: pure damage curve. */
+            break;
+    }
+    uint32_t pitch_num = base_pitch * pitch_pct;
+    uint32_t vol_num = base_vol * vol_pct;
+    uint32_t den = 17000u * 100u;
+    enhanced_sfx_tweak_apply(sfx_id, pitch_num, den, vol_num, den);
 }
 
 const char *platform_asset_path(const char *relative, char *out, size_t out_size) {
@@ -1172,8 +1278,8 @@ static void apply_enhanced_music_setting(int enabled) {
  * the input leaves the game's original SPC playback untouched. */
 uint16_t platform_game_music_filter(uint8_t cmd, uint16_t param) {
     /* The previous SPC command's handshake echo has been received by now, so
-     * any temporary enemy death tweak has been consumed by the SPC driver. */
-    enemy_death_sound_restore();
+     * any temporary SFX tweak has been consumed by the SPC driver. */
+    enhanced_sfx_tweak_restore();
     if (cmd == 0x05 && (param & 0x00FFu) == ENEMY_DEATH_SFX_ID &&
         effective_enhanced_sound()) {
         extern uint8_t sr_enemy_death_sound_take(void) __attribute__((weak));
@@ -1181,6 +1287,16 @@ uint16_t platform_game_music_filter(uint8_t cmd, uint16_t param) {
                           sr_enemy_death_sound_take() : 0u;
         if (profile != 0u)
             enemy_death_sound_apply(ENEMY_DEATH_SFX_ID, profile);
+    }
+    if (cmd == 0x05 && effective_gun_sound() &&
+        gun_sound_is_id((int)(param & 0x00FFu))) {
+        extern bool sr_gun_sound_take(uint8_t sfx_id, uint8_t *damage_out,
+                                      uint16_t *weapon_kind_out) __attribute__((weak));
+        uint8_t damage = 0;
+        uint16_t weapon_kind = 0;
+        if (sr_gun_sound_take &&
+            sr_gun_sound_take((uint8_t)(param & 0x00FFu), &damage, &weapon_kind))
+            gun_sound_apply((int)(param & 0x00FFu), weapon_kind, damage);
     }
     if (cmd != 0x04 || s_enh_internal_cmd || s_headless) return param;
     if (param == 0) {
@@ -2488,9 +2604,9 @@ void platform_present_frame(const uint8_t *framebuffer) {
 }
 
 void platform_queue_audio(const int16_t *samples, int sample_count) {
-    /* Restore any temporary enemy death tweak after this frame's APU catch-up
+    /* Restore any temporary SFX tweak after this frame's APU catch-up
      * consumed the SPC command (headless/scripted runs included). */
-    enemy_death_sound_restore();
+    enhanced_sfx_tweak_restore();
     if (s_audio_dev > 0 && samples && sample_count > 0) {
         sync_audio_output_volumes();
         if (s_enh_sync_pending) enhanced_sync_from_apu();

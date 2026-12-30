@@ -11,6 +11,134 @@
 #include <string.h>
 
 extern Snes *snesrecomp_get_snes(void);
+extern void gen_8088EB(void) __attribute__((weak));
+static uint16_t sr_wram_rd16(const uint8_t *w, uint32_t off);
+
+/* Gunshot sound pending markers (Options -> Enhanced Sound).
+ *
+ * The attack setup routine at $80:8860 reads the firing runner's equipped
+ * weapon damage into DP $A5 and calls the shared SFX helper $80:88EB with the
+ * weapon-class sound offset (0x0C heavy, 0x40 automatic, 0x0E light/pistol).
+ * Wrap that helper to record the requested mapped SPC SFX entry, the actual
+ * weapon damage, and the firing weapon's item kind (from the runner equipment
+ * row); the platform sound layer consumes the marker on the matching SPC
+ * command and applies a damage/weapon-specific pitch/volume profile. */
+#define SR_GUN_SOUND_WINDOW        16u
+#define SR_GUN_SOUND_QUEUE_MAX     8u
+#define SR_GUN_SOUND_SFX_HEAVY     0x06u
+#define SR_GUN_SOUND_SFX_AUTO      0x24u
+#define SR_GUN_SOUND_SFX_LIGHT     0x07u
+
+typedef struct {
+    uint8_t sfx_id;
+    uint8_t damage;
+    uint16_t weapon_kind;
+    uint32_t frame;
+} SrGunSoundPending;
+
+static SrGunSoundPending s_gun_sound_pending[SR_GUN_SOUND_QUEUE_MAX];
+static uint8_t s_gun_sound_pending_count = 0;
+
+static void sr_gun_sound_prune(uint32_t frame) {
+    uint8_t keep = 0;
+    for (uint8_t i = 0; i < s_gun_sound_pending_count; i++) {
+        if (frame <= s_gun_sound_pending[i].frame + SR_GUN_SOUND_WINDOW) {
+            if (keep != i) s_gun_sound_pending[keep] = s_gun_sound_pending[i];
+            keep++;
+        }
+    }
+    s_gun_sound_pending_count = keep;
+}
+
+/* Map the sound-table byte offset passed to $80:88EB (the script sound index
+ * doubled by the caller) to the stock SPC SFX entry at $80:C483. */
+static uint8_t sr_gun_sound_sfx_for_offset(uint16_t sound_offset) {
+    switch (sound_offset & 0x00FFu) {
+        case 0x0Cu: return SR_GUN_SOUND_SFX_HEAVY;  /* class 0 */
+        case 0x40u: return SR_GUN_SOUND_SFX_AUTO;   /* class 1 */
+        case 0x0Eu: return SR_GUN_SOUND_SFX_LIGHT;  /* class 6 */
+        default: return 0u;
+    }
+}
+
+/* Resolve the firing runner's equipped weapon item kind from the same actor-kind
+ * -> runner-row table that $80:8860 uses: $80:9683 maps actor kind to a runner
+ * index (X * 4 = equipment row offset from $7E:3C2E), the weapon item actor
+ * type is at row offset 3 ($7E:3C31 + X*4), and $8D:B031[type] holds its item
+ * kind at entry offset 3.  This distinguishes same-damage pistols (Beretta vs
+ * Zip-Gun vs Colt) and the Uzi from other automatic-mode weapons. */
+static uint16_t sr_gun_weapon_kind_for_actor(uint16_t actor_slot) {
+    uint8_t *w = bus_get_wram();
+    Snes *sn = snesrecomp_get_snes();
+    if (!w || !sn || !sn->cart || !sn->cart->rom) return 0u;
+    if (actor_slot >= 0x58u) return 0u;
+    const uint8_t *rom = sn->cart->rom;
+    uint32_t rom_size = sn->cart->romSize;
+    uint16_t actor_kind = sr_wram_rd16(w, 0x1526u + actor_slot);
+    for (uint16_t x = 0; x < 0x1Au; x += 2u) {
+        if (0x1683u + x + 1u >= rom_size) break;
+        uint16_t table_kind = (uint16_t)(rom[0x1683u + x] |
+                                         ((uint16_t)rom[0x1683u + x + 1u] << 8));
+        if (table_kind != actor_kind) continue;
+        uint16_t weapon_type = sr_wram_rd16(w, 0x3C31u + (uint32_t)x * 4u);
+        if (weapon_type == 0xFFFFu) return 0u;
+        uint32_t kind_off = 0x6B031u + (uint32_t)weapon_type + 3u;
+        if (kind_off + 2u > rom_size) return 0u;
+        return (uint16_t)(rom[kind_off] |
+                          ((uint16_t)rom[kind_off + 1u] << 8));
+    }
+    return 0u;
+}
+
+static void sr_gun_sound_mark(uint16_t sound_offset, uint8_t damage, uint16_t weapon_kind) {
+    uint8_t sfx_id = sr_gun_sound_sfx_for_offset(sound_offset);
+    if (sfx_id == 0u) return;
+    Snes *sn = snesrecomp_get_snes();
+    uint32_t frame = sn ? sn->frames : 0u;
+    sr_gun_sound_prune(frame);
+    if (s_gun_sound_pending_count >= SR_GUN_SOUND_QUEUE_MAX) return;
+    SrGunSoundPending *entry =
+        &s_gun_sound_pending[s_gun_sound_pending_count++];
+    entry->sfx_id = sfx_id;
+    entry->damage = damage;
+    entry->weapon_kind = weapon_kind;
+    entry->frame = frame;
+}
+
+/* Consume the oldest pending gunshot marker matching the delivered SPC SFX
+ * entry.  The platform receives the firing weapon's stock damage byte and item
+ * kind, then applies that shot's profile. */
+bool sr_gun_sound_take(uint8_t sfx_id, uint8_t *damage_out,
+                       uint16_t *weapon_kind_out) {
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return false;
+    sr_gun_sound_prune(sn->frames);
+    for (uint8_t i = 0; i < s_gun_sound_pending_count; i++) {
+        if (s_gun_sound_pending[i].sfx_id != sfx_id) continue;
+        if (damage_out) *damage_out = s_gun_sound_pending[i].damage;
+        if (weapon_kind_out) *weapon_kind_out = s_gun_sound_pending[i].weapon_kind;
+        for (uint8_t j = (uint8_t)(i + 1u); j < s_gun_sound_pending_count; j++)
+            s_gun_sound_pending[j - 1] = s_gun_sound_pending[j];
+        s_gun_sound_pending_count--;
+        return true;
+    }
+    return false;
+}
+
+/* $80:88EB wrapper: A = weapon-class sound-table offset, DP $A5 = the firing
+ * runner's weapon damage.  Record the marker before the original routine sends
+ * its SPC commands; the original executes with unchanged timing/state. */
+static void sr_gun_sound_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
+    uint8_t damage = 0;
+    if (w) damage = w[(uint32_t)((dp + 0x00A5u) & 0xFFFFu) & 0x1FFFFu];
+    uint16_t sound_offset = (uint16_t)(g_cpu.C & 0xFFFFu);
+    uint16_t actor_slot = (uint16_t)(g_cpu.Y & 0xFFFFu);
+    uint16_t weapon_kind = sr_gun_weapon_kind_for_actor(actor_slot);
+    sr_gun_sound_mark(sound_offset, damage, weapon_kind);
+    if (gen_8088EB) gen_8088EB();
+}
 
 /* Enemy death sound pending markers (Options -> Enhanced Sound).
  *
@@ -1886,6 +2014,7 @@ void sr_native_register(void) {
     if (vm_register_all) vm_register_all();
     if (vm_resume_register_all) vm_resume_register_all();
     if (vm_fn_808691) func_table_register(0x808691u, sr_damage_wrapper);
+    if (gen_8088EB) func_table_register(0x8088EBu, sr_gun_sound_wrapper);
     if (gen_808CCF) func_table_register(0x808CCFu, sr_spell_target_wrapper);
     if (gen_80A7C2) func_table_register(0x80A7C2u, sr_corpse_spawn_wrapper);
     if (gen_80D12C) func_table_register(0x80D12Cu, sr_corpse_frame_wrapper);

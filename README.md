@@ -93,7 +93,7 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.28`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.29`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
@@ -155,6 +155,24 @@ created `extracted_data/` with its ROM bank files.
   deeper than the Orcs. Volumes clamp at the voice maximum. Other enemies keep
   the standard death sound, and the temporary APU edits restore immediately
   after the effect starts.
+  While Enhanced Sound is on, every firearm shot gets an additional
+  damage-scaled punch/bass profile: the three stock gunfire SFX entries
+  (heavy class 0, light/pistol class 6, and automatic class 1) are pitched
+  and raised in positioned L/R volume according to the firing weapon's stock
+  damage byte and item kind. The base damage curve goes from `0.93x` pitch /
+  `1.20x` volume at damage 3 to `0.68x` pitch / `1.80x` volume at damage 20,
+  and volumes clamp at the 7-bit voice maximum. Per-weapon character then
+  distinguishes same-class guns: the Uzi is brighter/tighter (`~1.01x` pitch /
+  `1.32x` volume at damage 8, with much less bass than the heavy guns), while
+  the pistols spread across characters — Beretta `0.93/1.20`, Zip-Gun
+  `1.07/1.08` (bright, light), Colt L36 `0.89/1.26`, Fichetti `0.97/1.28`,
+  Viper `0.86/1.46`, and Warhawk `0.80/1.63`. T-250, HK 277, AS-7 and other
+  firearms keep the pure damage curve. Only the single marked shot playthrough
+  is changed (other sounds using the same SFX entry and all game logic/timing
+  stay stock), and the temporary APU edits restore immediately. Set
+  `SMK_GUN_SOUND=0` to disable the gunshot profile for A/B comparison; see
+  `docs/GUN_SOUND_PROFILES.md` for the SFX IDs, weapon-kind lookup, profiles
+  and verification details.
   **Options → MUSIC VOL / SOUND VOL** provide separate 0–100% sliders
   (persisted as `music_volume=` and `sound_volume=` in `smk_config.ini`).
   Music volume controls the enhanced MP3s, the original SPC music when Enhanced
@@ -207,7 +225,9 @@ created `extracted_data/` with its ROM bank files.
   (704×448 at the PPU's 2x output): the native 256×224 screen stays centered
   and the extra world columns on both sides are decoded from the game's WRAM
   field-map buffers (`$4684` BG0 / `$7684` BG1); fixed HUD/UI layers remain
-  anchored to the centered native viewport. During screen transitions, the
+  anchored to the centered native viewport, except the pointer target-name box
+  at the bottom right, which is relocated to the wider screen's bottom-right
+  edge. During screen transitions, the
   original bordered SNES viewport frame and its panel fill are rendered black
   instead of flashing the native border. Scripted dialogue/choice screens and
   the Enter/Start status menu keep their native border frames and panel fill

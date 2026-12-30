@@ -109,6 +109,11 @@ Ppu* ppu_init(Snes* snes) {
   ppu->snes = snes;
   ppu->wideMenuUI = false;
   ppu->wideKeepPanelUI = false;
+  ppu->wideTargetLabelValid = false;
+  ppu->wideTargetLabelX = 0;
+  ppu->wideTargetLabelY = 0;
+  ppu->wideTargetLabelW = 0;
+  ppu->wideTargetLabelH = 0;
   ppu->wideUiBgValid = false;
   ppu->wideUiBgR = ppu->wideUiBgG = ppu->wideUiBgB = 0;
   ppu->wideWorldMapValid = false;
@@ -688,7 +693,27 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
         // center, border-replacement strips and extra side columns all share
         // one authoritative, tear-free source. Anchored full-screen UI/menu
         // panels and transitions stay on the centered native path.
-        if(barHide) {
+        // Wide View target-name label relocation: hide the centered native
+        // copy and draw the shifted copy at the wide bottom-right.
+        bool labelMove = false, labelHide = false;
+        if(wideField && curLayer == 2 && ppu->wideTargetLabelValid) {
+          int ty = ppu->wideTargetLabelY;
+          if(y >= ty && y < ty + ppu->wideTargetLabelH) {
+            int oldX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN;
+            int newX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN * 2;
+            int tw = ppu->wideTargetLabelW;
+            if(x >= newX && x < newX + tw) labelMove = true;
+            else if(x >= oldX && x < oldX + tw) labelHide = true;
+          }
+        }
+        if(labelMove) {
+          int nx = (x - PPU_WIDE_MARGIN * 2) + bg->hScroll;
+          int ny = y + bg->vScroll;
+          pixel = ppu_getPixelForBgLayer(ppu, nx & 0x3ff, ny & 0x3ff,
+                                         curLayer, curPriority);
+        } else if(labelHide) {
+          pixel = 0;
+        } else if(barHide) {
           pixel = 0;
         } else if(barMove) {
           int nx = (x - 106) + bg->hScroll;
@@ -985,14 +1010,47 @@ static void ppuWideMapScroll(Ppu* ppu, int layer, int* scrollX, int* scrollY) {
   *scrollY = (sy & ~0xff) | regY;
 }
 
+static void ppuUpdateWideTargetLabel(Ppu* ppu) {
+  ppu->wideTargetLabelValid = false;
+  if(!ppu->wideEnabled || !ppu->snes || !ppu->snes->ram) return;
+  const uint8_t* ram = ppu->snes->ram;
+  /* Active target-name windows are 3-row windows at map offsets $05E6-$05F2
+   * (tile rows 23..25, right edge column 30/32) on BG2.  They are drawn into
+   * the centered native screen by the game; Wide View relocates only this
+   * active label window to the wider bottom-right edge. */
+  for(int i = 0; i < 16; i++) {
+    int h = i * 2;
+    uint16_t active = (uint16_t)(ram[0x0242 + h] | (ram[0x0243 + h] << 8));
+    if(active != 0xFFFFu) continue;
+    uint16_t rows = (uint16_t)(ram[0x2040 + h] | (ram[0x2041 + h] << 8));
+    if(rows != 3u) continue;
+    uint16_t tm = (uint16_t)(ram[0x2000 + h] | (ram[0x2001 + h] << 8));
+    if(tm < 0x05E6u || tm > 0x05F2u) continue;
+    uint16_t cols = (uint16_t)(ram[0x2020 + h] | (ram[0x2021 + h] << 8));
+    if(cols < 3u || cols > 16u) continue;
+    uint16_t tile = (uint16_t)(tm >> 1);
+    int tx = tile & 31;
+    int ty = tile >> 5;
+    if(tx + (int)cols > 32 || ty + (int)rows > 32) continue;
+    ppu->wideTargetLabelX = tx * 8;
+    ppu->wideTargetLabelY = ty * 8;
+    ppu->wideTargetLabelW = (int)cols * 8;
+    ppu->wideTargetLabelH = (int)rows * 8;
+    ppu->wideTargetLabelValid = true;
+    return;
+  }
+}
+
 static void ppuUpdateWideState(Ppu* ppu, int line) {
   ppu->wideMenuUI = false;
   if(!ppu->wideEnabled) {
     ppu->wideWorldMapValid = false;
     ppu->wideKeepPanelUI = false;
+    ppu->wideTargetLabelValid = false;
     return;
   }
   const uint8_t* ram = ppu->snes ? ppu->snes->ram : NULL;
+  ppuUpdateWideTargetLabel(ppu);
   if(line <= 1) ppu->wideKeepPanelUI = false;
   /* $1F7E is set by the Start/Y full-screen character/status menu
    * ($80EA5E) and cleared when it closes ($80ECBF). Keep its native frame and
@@ -1230,7 +1288,28 @@ static void ppu_renderBgLine(Ppu* ppu, int y) {
           }
         }
       }
-      if(worldWideMap && (layer == 0 || layer == 1)) {
+      /* Wide View target-name label: the active bottom-right label window is
+       * an anchored BG2 window on the centered native screen.  Blank its old
+       * centered copy and draw it shifted right by one wide margin so it sits
+       * at the new bottom-right instead of under the wide field. */
+      bool labelMove = false, labelHide = false;
+      if(wideField && layer == 2 && ppu->wideTargetLabelValid) {
+        int ty = ppu->wideTargetLabelY;
+        if(y >= ty && y < ty + ppu->wideTargetLabelH) {
+          int oldX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN;
+          int newX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN * 2;
+          int tw = ppu->wideTargetLabelW;
+          if(x >= newX && x < newX + tw) labelMove = true;
+          else if(x >= oldX && x < oldX + tw) labelHide = true;
+        }
+      }
+      if(labelMove) {
+        lx = x - PPU_WIDE_MARGIN * 2 + bg->hScroll;
+        ly = y + bg->vScroll;
+        packed = ppu_getPixelForBgLayerRaw(ppu, lx & 0x3ff, ly & 0x3ff, layer);
+      } else if(labelHide) {
+        packed = 0;
+      } else if(worldWideMap && (layer == 0 || layer == 1)) {
         packed = ppu_getPixelForWideMapBgRaw(ppu, cx, ly, layer);
       } else if(wide && !inCenter) {
         packed = 0;

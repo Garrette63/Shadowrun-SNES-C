@@ -197,6 +197,13 @@ struct Ppu {
   // Scripted dialogue/choice panels keep their native inner border frame and
   // panel fill in Wide View instead of the black transition cleanup (appended).
   bool wideKeepPanelUI;
+  // Active bottom-right pointer target-name window on BG2, relocated into the
+  // new Wide View bottom-right (appended, not serialized).
+  bool wideTargetLabelValid;
+  int wideTargetLabelX;
+  int wideTargetLabelY;
+  int wideTargetLabelW;
+  int wideTargetLabelH;
 };
 
 enum { ppu_pixelOutputFormatXBGR = 0, ppu_pixelOutputFormatBGRX = 1 };
