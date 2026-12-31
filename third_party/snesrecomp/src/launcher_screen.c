@@ -171,6 +171,7 @@ typedef struct Launcher {
     int bind_cap_btn;
     int bind_after_scancode; /* swallow repeats of the just-bound key */
     bool resume_mode;
+    bool rom_extracted;   /* cached extracted_data/ availability at launch */
     bool done;
     bool start;
     LauncherLiveUpdateFn live_update;
@@ -292,6 +293,21 @@ static void draw_disabled_button(Canvas *c, int x, int y, int w, int h,
     frame_v(c, x, y, w, h, 1, (SDL_Color){28, 42, 60, 255});
     draw_text(c, label, x + w / 2, y + (h - 14) / 2, 2, 1,
               (SDL_Color){82, 98, 118, 255});
+}
+
+static void draw_green_button(Canvas *c, int x, int y, int w, int h,
+                              const char *label, bool selected) {
+    SDL_Color bg = selected ? (SDL_Color){16, 78, 44, 255}
+                            : (SDL_Color){11, 48, 28, 255};
+    SDL_Color border = selected ? (SDL_Color){126, 244, 168, 255}
+                                : (SDL_Color){56, 170, 96, 255};
+    SDL_Color fg = selected ? (SDL_Color){235, 255, 241, 255}
+                            : (SDL_Color){170, 240, 190, 255};
+    fill_v(c, x, y, w, h, bg);
+    frame_v(c, x, y, w, h, selected ? 2 : 1, border);
+    if (selected) fill_v(c, x + 4, y + 5, 4, h - 10,
+                         (SDL_Color){255, 92, 80, 255});
+    draw_text(c, label, x + w / 2, y + (h - 14) / 2, 2, 1, fg);
 }
 
 static void draw_backdrop(Canvas *c) {
@@ -452,17 +468,19 @@ static void add_hit(Launcher *L, int x, int y, int w, int h,
 
 static int main_item_count(const Launcher *L) {
     (void)L;
-    return 8; /* startup and pause menus both show 8 entries */
+    /* Both menus have 8 entries: startup includes Extract ROM; the pause menu
+     * includes the most-recent-save loader instead of the startup-only Extract. */
+    return 8;
 }
 
 static MainAction main_action_at(const Launcher *L, int i) {
     static const MainAction resume[] = {
-        MA_START, MA_SAVE, MA_LOAD, MA_EXTRACT, MA_OPTIONS,
+        MA_START, MA_CONTINUE, MA_SAVE, MA_LOAD, MA_OPTIONS,
         MA_CONTROLS, MA_ABOUT, MA_QUIT
     };
     static const MainAction start[] = {
-        MA_CONTINUE, MA_START, MA_LOAD, MA_EXTRACT, MA_OPTIONS,
-        MA_CONTROLS, MA_ABOUT, MA_QUIT
+        MA_CONTINUE, MA_START, MA_LOAD, MA_OPTIONS,
+        MA_CONTROLS, MA_ABOUT, MA_EXTRACT, MA_QUIT
     };
     return L->resume_mode ? resume[i] : start[i];
 }
@@ -470,16 +488,15 @@ static MainAction main_action_at(const Launcher *L, int i) {
 static bool main_item_disabled(const Launcher *L, int i) {
     MainAction action = main_action_at(L, i);
     /* ROM extraction is only available on the standalone startup launcher;
-     * once the game is running it must stay grayed out in the pause menu. */
+     * the pause menu does not include it at all. */
     if (action == MA_EXTRACT && L->resume_mode) return true;
     /* The startup launcher can only enter the game once extracted ROM data
      * with its bank files is present. */
-    if (action == MA_START && !L->resume_mode &&
-        !snesrecomp_extracted_data_available())
+    if (action == MA_START && !L->resume_mode && !L->rom_extracted)
         return true;
-    /* Continue is a startup-only entry that loads the most recent save. */
-    if (action == MA_CONTINUE && !L->resume_mode) {
-        if (!snesrecomp_extracted_data_available()) return true;
+    /* Continue / Load Most Recent loads the latest save slot. */
+    if (action == MA_CONTINUE) {
+        if (!L->resume_mode && !L->rom_extracted) return true;
         if (snesrecomp_savestate_most_recent() < 0) return true;
     }
     return false;
@@ -491,23 +508,26 @@ static const char *main_disabled_notice(const Launcher *L, int i) {
         return "EXTRACT ROM IS ONLY AVAILABLE AT STARTUP";
     if (!L->resume_mode && action == MA_START)
         return "EXTRACT ROM DATA TO ENABLE START GAME";
-    if (!L->resume_mode && action == MA_CONTINUE) {
-        if (!snesrecomp_extracted_data_available())
+    if (action == MA_CONTINUE) {
+        if (!L->resume_mode && !L->rom_extracted)
             return "EXTRACT ROM DATA TO ENABLE CONTINUE";
-        return "NO SAVES TO CONTINUE";
+        return L->resume_mode ? "NO SAVES TO LOAD" : "NO SAVES TO CONTINUE";
     }
     return "UNAVAILABLE";
 }
 
 static const char *main_label_at(const Launcher *L, int i) {
     static const char *resume[] = {
-        "RESUME GAME", "SAVE GAME", "LOAD GAME", "EXTRACT ROM",
+        "RESUME GAME", "LOAD MOST RECENT", "SAVE GAME", "LOAD GAME",
         "OPTIONS", "CONTROLS", "ABOUT", "QUIT"
     };
     static const char *start[] = {
-        "CONTINUE", "START GAME", "LOAD GAME", "EXTRACT ROM", "OPTIONS",
-        "CONTROLS", "ABOUT", "QUIT"
+        "CONTINUE", "START GAME", "LOAD GAME", "OPTIONS",
+        "CONTROLS", "ABOUT", "ROM EXTRACTED!", "QUIT"
     };
+    MainAction action = main_action_at(L, i);
+    if (action == MA_EXTRACT)
+        return L->rom_extracted ? "ROM EXTRACTED!" : "EXTRACT ROM";
     return L->resume_mode ? resume[i] : start[i];
 }
 
@@ -1027,6 +1047,9 @@ static void extract_path(Launcher *L, const char *path) {
     char message[128] = {0};
     bool ok = L->extract_ops->extract(L->extract_ops->user, path,
                                       message, sizeof(message));
+    /* Refresh the cached startup status after an extraction attempt so the
+     * main-menu Extract button turns green immediately when data is present. */
+    L->rom_extracted = snesrecomp_extracted_data_available();
     if (message[0])
         snprintf(L->notice, sizeof(L->notice), "%s", message);
     else
@@ -1233,10 +1256,14 @@ static void render_launcher(Launcher *L) {
             int y = y0 + i * (h + gap);
             bool disabled = main_item_disabled(L, i);
             bool sel = !disabled && (L->main_sel == i);
+            MainAction action = main_action_at(L, i);
+            const char *label = main_label_at(L, i);
             if (disabled)
-                draw_disabled_button(c, x, y, w, h, main_label_at(L, i));
+                draw_disabled_button(c, x, y, w, h, label);
+            else if (action == MA_EXTRACT && L->rom_extracted)
+                draw_green_button(c, x, y, w, h, label, sel);
             else
-                draw_button(c, x, y, w, h, main_label_at(L, i), NULL, sel);
+                draw_button(c, x, y, w, h, label, NULL, sel);
             if (sel)
                 draw_text(c, ">", x - 22, y + (h - 14) / 2, 2, 0,
                           (SDL_Color){255, 92, 80, 255});
@@ -1702,7 +1729,8 @@ static void back_to_main(Launcher *L) {
 static void continue_game(Launcher *L) {
     int slot = snesrecomp_savestate_most_recent();
     if (slot < 0) {
-        snprintf(L->notice, sizeof(L->notice), "NO SAVES TO CONTINUE");
+        snprintf(L->notice, sizeof(L->notice), "%s",
+                 L->resume_mode ? "NO SAVES TO LOAD" : "NO SAVES TO CONTINUE");
         return;
     }
     if (L->slot_ops && L->slot_ops->load &&
@@ -1710,7 +1738,8 @@ static void continue_game(Launcher *L) {
         L->start = true;
         L->done = true;
     } else {
-        snprintf(L->notice, sizeof(L->notice), "CONTINUE FAILED");
+        snprintf(L->notice, sizeof(L->notice), "%s",
+                 L->resume_mode ? "LOAD FAILED" : "CONTINUE FAILED");
     }
 }
 
@@ -2597,6 +2626,9 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
     }
     shader_scan(&L);
     L.resume_mode = resume_mode;
+    /* One quick startup check; later extraction attempts refresh this cached
+     * status instead of probing extracted_data/ every frame. */
+    L.rom_extracted = !resume_mode && snesrecomp_extracted_data_available();
     L.live_update = live_update;
     L.live_user = live_user;
     if (L.display_mode < SNES_DISPLAY_BORDERLESS || L.display_mode > SNES_DISPLAY_WINDOWED)

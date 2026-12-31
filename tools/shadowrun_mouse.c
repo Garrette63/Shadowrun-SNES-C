@@ -120,8 +120,9 @@ static bool item_target_prompt_active(const uint8_t *w) {
     /* The scripted "Use on:" prompt is a 3-row, 7-column window and the
      * "Give to:" prompt is a 3-row, 8-column window; both are fixed at the
      * bottom-left (screen tile position $05C4).  A plain target label can also
-     * be 7x3 (e.g. "Scalpel"), but target labels are right-aligned near
-     * $05E6-$05F2 and must not activate item targeting. */
+     * be 7x3 (e.g. "Scalpel"), but target labels are right-aligned on tile row
+     * 23 ending at column 30 (left column varies with the measured width) and
+     * must not activate item targeting. */
     for (int i = 0; i < 16; i++) {
         uint16_t active = wread16(w, 0x0242u + (uint32_t)(i * 2));
         if (active != 0xFFFFu) continue;
@@ -134,19 +135,28 @@ static bool item_target_prompt_active(const uint8_t *w) {
 }
 
 /* The target name box sits in the bottom-right label area used by the glove
- * target scanner ($05E6-$05F2, row 3).  When a scripted target choice is
- * cancelled, the normal $80BC8E out-of-range path can be bypassed before it
- * runs $80BE2B, leaving this window record active after the prompt closes.
- * Close any leftover label records and restore the window allocator's
- * high-water handle so later windows reuse the freed slot. */
+ * target scanner (row 23, right-aligned to column 30, 3 rows high).  When a
+ * scripted target choice is cancelled, the normal $80BC8E out-of-range path
+ * can be bypassed before it runs $80BE2B, leaving this window record active
+ * after the prompt closes.  Close any leftover label records and restore the
+ * window allocator's high-water handle so later windows reuse the freed slot. */
 static void release_target_label_windows(uint8_t *w) {
     bool changed = false;
     for (int i = 0; i < 16; i++) {
         uint32_t active_addr = 0x0242u + (uint32_t)(i * 2);
         if (wread16(w, active_addr) != 0xFFFFu) continue;
         if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
+        /* Target-name labels are green (palette bit $0800); do not close other
+         * right-aligned 3-row notices that happen to use the same edge. */
+        if ((wread16(w, 0x2180u + (uint32_t)(i * 2)) & 0x0800u) == 0)
+            continue;
         uint16_t map = wread16(w, 0x2000u + (uint32_t)(i * 2));
-        if (map < 0x05E6u || map > 0x05F2u) continue;
+        uint16_t cols = wread16(w, 0x2020u + (uint32_t)(i * 2));
+        if (cols < 3 || cols > 29) continue;
+        uint16_t tile = (uint16_t)(map >> 1);
+        int tx = (int)(tile & 31u);
+        int ty = (int)(tile >> 5);
+        if (ty != 23 || tx < 1 || tx + (int)cols != 30) continue;
         wwrite16(w, active_addr, 0x0000u);
         changed = true;
     }

@@ -67,6 +67,7 @@ PPU_HOT_INLINE void ppu_handlePixel(Ppu* ppu, int x, int y);
 PPU_HOT_INLINE int ppu_getPixel(Ppu* ppu, int x, int y, bool sub, int* r, int* g, int* b);
 static uint16_t ppu_getOffsetValue(Ppu* ppu, int col, int row);
 PPU_HOT_INLINE int ppu_getPixelForBgLayer(Ppu* ppu, int x, int y, int layer, bool priority);
+static uint16_t ppu_getWidePopupRaw(Ppu* ppu, int p, int sx, int sy, int layer);
 PPU_HOT_INLINE int ppu_getPixelForWideMapBg(Ppu* ppu, int x, int y, int layer, bool priority);
 static void ppu_renderBgLine(Ppu* ppu, int y);
 static void ppuWideMapScroll(Ppu* ppu, int layer, int* scrollX, int* scrollY);
@@ -109,11 +110,21 @@ Ppu* ppu_init(Snes* snes) {
   ppu->snes = snes;
   ppu->wideMenuUI = false;
   ppu->wideKeepPanelUI = false;
-  ppu->wideTargetLabelValid = false;
-  ppu->wideTargetLabelX = 0;
-  ppu->wideTargetLabelY = 0;
-  ppu->wideTargetLabelW = 0;
-  ppu->wideTargetLabelH = 0;
+  ppu->widePopupCount = 0;
+  for(int i = 0; i < PPU_WIDE_POPUP_MAX; i++) {
+    ppu->widePopupX[i] = 0;
+    ppu->widePopupY[i] = 0;
+    ppu->widePopupW[i] = 0;
+    ppu->widePopupH[i] = 0;
+    ppu->widePopupDx[i] = 0;
+    ppu->widePopupDstX[i] = 0;
+    ppu->widePopupDstY[i] = 0;
+    ppu->widePopupDstW[i] = 0;
+    ppu->widePopupDstH[i] = 0;
+    ppu->widePopupFlags[i] = 0;
+    ppu->widePopupTextStart[i] = 0;
+    ppu->widePopupTextLen[i] = 0;
+  }
   ppu->wideUiBgValid = false;
   ppu->wideUiBgR = ppu->wideUiBgG = ppu->wideUiBgB = 0;
   ppu->wideWorldMapValid = false;
@@ -249,6 +260,7 @@ void ppu_reset(Ppu* ppu) {
   ppu->wideTileValidMask = 0;
   ppu->wideUiBgValid = false;
   ppu->wideKeepPanelUI = false;
+  ppu->widePopupCount = 0;
   ppu->bgLineValid = false;
   for(int i = 0; i < 4; i++) {
     ppu->bgTileCache[i].valid = false;
@@ -693,25 +705,35 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
         // center, border-replacement strips and extra side columns all share
         // one authoritative, tear-free source. Anchored full-screen UI/menu
         // panels and transitions stay on the centered native path.
-        // Wide View target-name label relocation: hide the centered native
-        // copy and draw the shifted copy at the wide bottom-right.
-        bool labelMove = false, labelHide = false;
-        if(wideField && curLayer == 2 && ppu->wideTargetLabelValid) {
-          int ty = ppu->wideTargetLabelY;
-          if(y >= ty && y < ty + ppu->wideTargetLabelH) {
-            int oldX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN;
-            int newX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN * 2;
-            int tw = ppu->wideTargetLabelW;
-            if(x >= newX && x < newX + tw) labelMove = true;
-            else if(x >= oldX && x < oldX + tw) labelHide = true;
+        // Wide View popup relocation: hide each popup's centered native copy
+        // and draw its shifted copy at the wide left/right edge.  Several
+        // popups can overlap/appear together, so scan all active boxes.
+        int popupDraw = -1;
+        bool popupHide = false;
+        if(wideField && curLayer == 2) {
+          for(int p = 0; p < ppu->widePopupCount; p++) {
+            int dx0 = ppu->widePopupDstX[p];
+            int dy0 = ppu->widePopupDstY[p];
+            if(x >= dx0 && x < dx0 + ppu->widePopupDstW[p] &&
+               y >= dy0 && y < dy0 + ppu->widePopupDstH[p]) {
+              popupDraw = p; /* higher window handles draw on top */
+            }
+            int oldX = ppu->widePopupX[p] + PPU_WIDE_MARGIN;
+            int oldY = ppu->widePopupY[p];
+            if(x >= oldX && x < oldX + ppu->widePopupW[p] &&
+               y >= oldY && y < oldY + ppu->widePopupH[p]) {
+              popupHide = true;
+            }
           }
         }
-        if(labelMove) {
-          int nx = (x - PPU_WIDE_MARGIN * 2) + bg->hScroll;
-          int ny = y + bg->vScroll;
-          pixel = ppu_getPixelForBgLayer(ppu, nx & 0x3ff, ny & 0x3ff,
-                                         curLayer, curPriority);
-        } else if(labelHide) {
+        if(popupDraw >= 0) {
+          int p = popupDraw;
+          uint16_t ppacked = ppu_getWidePopupRaw(ppu, p, x, y, curLayer);
+          if(ppacked && (int)(ppacked >> 15) == (int)curPriority)
+            pixel = ppacked & 0x7fff;
+          else
+            pixel = 0;
+        } else if(popupHide) {
           pixel = 0;
         } else if(barHide) {
           pixel = 0;
@@ -988,6 +1010,57 @@ static inline __attribute__((always_inline)) int ppu_getPixelForBgLayer(
   return packed & 0x7fff;
 }
 
+/* Reconstruct a Wide View popup from its own window record instead of the
+ * composited native BG2 tilemap.  The game draws overlapping windows into the
+ * same BG2 tilemap cells (higher handles overwrite lower ones), so sampling
+ * the native tilemap for a relocated popup can pull in pixels from another
+ * popup that was open at the same time.  The pixel-font text is rendered at
+ * native 1:1 resolution from the window's own text tile range while a compact
+ * procedural border/padding keeps the box smaller and crisp. */
+static uint16_t ppu_getWidePopupRaw(Ppu* ppu, int p, int x, int y, int layer) {
+  int dstX = ppu->widePopupDstX[p];
+  int dstY = ppu->widePopupDstY[p];
+  int dw = ppu->widePopupDstW[p];
+  int dh = ppu->widePopupDstH[p];
+  int lx = x - dstX;
+  int ly = y - dstY;
+  if(lx < 0 || ly < 0 || lx >= dw || ly >= dh) return 0;
+  int cols = ppu->widePopupW[p] >> 3;
+  int rows = ppu->widePopupH[p] >> 3;
+  uint16_t flags = ppu->widePopupFlags[p];
+  int bitDepth = bitDepthsPerMode[ppu->mode][layer];
+  int paletteNum = (int)((flags & 0x1c00u) >> 10);
+  if(ppu->mode == 0) paletteNum += 8 * layer;
+  int palBase = (bitDepth == 2) ? (paletteNum << 2)
+              : (bitDepth == 4) ? (paletteNum << 4)
+                                : (paletteNum << 8);
+  uint16_t fill = (uint16_t)(palBase + 3);
+  if(lx == 0 || ly == 0 || lx == dw - 1 || ly == dh - 1)
+    return (uint16_t)(palBase + 1); /* bright outer border */
+  if(lx == 1 || ly == 1 || lx == dw - 2 || ly == dh - 2)
+    return (uint16_t)(palBase + 2); /* white inner border */
+  int offX = PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_X;
+  int offY = PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_Y;
+  int tx = lx - offX;
+  int ty = ly - offY;
+  int textW = (cols - 2) * 8;
+  int textH = (rows - 2) * 8;
+  if(tx < 0 || ty < 0 || tx >= textW || ty >= textH)
+    return fill;
+  int cellX = tx >> 3;
+  int cellY = ty >> 3;
+  int innerCols = cols - 2;
+  int idx = cellY * innerCols + cellX;
+  int tlen = ppu->widePopupTextLen[p];
+  idx = (tlen > 0) ? (idx % tlen) : 0;
+  uint16_t tile = (uint16_t)((ppu->widePopupTextStart[p] + idx) | flags);
+  BgLayer* bg = &ppu->bgLayer[layer];
+  bool wideTiles = bg->bigTiles || ppu->mode == 5 || ppu->mode == 6;
+  int pix = ppu_decodeTilePixelRaw(ppu, layer, tile, tx, ty, bitDepth, wideTiles);
+  if(!pix) return fill;
+  return (uint16_t)(pix | 0x8000u); /* popup tiles use high BG priority */
+}
+
 static void ppuWideMapScroll(Ppu* ppu, int layer, int* scrollX, int* scrollY) {
   const uint8_t* ram = ppu->snes->ram;
   uint16_t wramScrollX = (uint16_t)(ram[0x0ce0] | (ram[0x0ce1] << 8));
@@ -1010,34 +1083,98 @@ static void ppuWideMapScroll(Ppu* ppu, int layer, int* scrollX, int* scrollY) {
   *scrollY = (sy & ~0xff) | regY;
 }
 
-static void ppuUpdateWideTargetLabel(Ppu* ppu) {
-  ppu->wideTargetLabelValid = false;
+/* Locate field-mode BG2 popup windows that Wide View relocates to the wider
+ * screen edges.  The game stores up to 16 window records ($7E:0242 active
+ * flag, $7E:2000 tilemap base, $7E:2020 columns, $7E:2040 rows, $7E:2180
+ * palette/style bits).  Active text popups are anchored to the native
+ * viewport margins:
+ *   - Right-anchored boxes end at native column 30 (pointer target-name
+ *     labels at row 23, weapon/action notices, not-enough-Nuyen notices and
+ *     right-aligned speech lines).  Wide View moves them one margin right.
+ *   - Left-anchored boxes start at native column 2 (Examine responses,
+ *     scripted thought/response boxes, item prompts, "Too far" notices and
+ *     bottom key notices), and green thought lines use the same left cluster
+ *     indented to columns 4..6.  Wide View redraws the left cluster with a
+ *     compact border and anchors it to the bottom-left corner, preserving its
+ *     relative indentation.  Right-anchored boxes (pointer target-name labels
+ *     and right-aligned notices) are compacted the same way and anchor to the
+ *     bottom-right corner, so the examine and mouse-over boxes line up on the
+ *     same bottom edge and sit close to the screen corners while their pixel
+ *     text stays at native 1:1 resolution.
+ * Multiple simultaneous boxes are supported (e.g. two-line thought stacks). */
+static void ppuUpdateWidePopups(Ppu* ppu) {
+  ppu->widePopupCount = 0;
   if(!ppu->wideEnabled || !ppu->snes || !ppu->snes->ram) return;
   const uint8_t* ram = ppu->snes->ram;
-  /* Active target-name windows are 3-row windows at map offsets $05E6-$05F2
-   * (tile rows 23..25, right edge column 30/32) on BG2.  They are drawn into
-   * the centered native screen by the game; Wide View relocates only this
-   * active label window to the wider bottom-right edge. */
-  for(int i = 0; i < 16; i++) {
+  for(int i = 0; i < 16 && ppu->widePopupCount < PPU_WIDE_POPUP_MAX; i++) {
     int h = i * 2;
     uint16_t active = (uint16_t)(ram[0x0242 + h] | (ram[0x0243 + h] << 8));
     if(active != 0xFFFFu) continue;
     uint16_t rows = (uint16_t)(ram[0x2040 + h] | (ram[0x2041 + h] << 8));
-    if(rows != 3u) continue;
-    uint16_t tm = (uint16_t)(ram[0x2000 + h] | (ram[0x2001 + h] << 8));
-    if(tm < 0x05E6u || tm > 0x05F2u) continue;
     uint16_t cols = (uint16_t)(ram[0x2020 + h] | (ram[0x2021 + h] << 8));
-    if(cols < 3u || cols > 16u) continue;
+    if(rows < 3u || cols < 3u || cols >= 30u) continue;
+    uint16_t tm = (uint16_t)(ram[0x2000 + h] | (ram[0x2001 + h] << 8));
     uint16_t tile = (uint16_t)(tm >> 1);
     int tx = tile & 31;
     int ty = tile >> 5;
     if(tx + (int)cols > 32 || ty + (int)rows > 32) continue;
-    ppu->wideTargetLabelX = tx * 8;
-    ppu->wideTargetLabelY = ty * 8;
-    ppu->wideTargetLabelW = (int)cols * 8;
-    ppu->wideTargetLabelH = (int)rows * 8;
-    ppu->wideTargetLabelValid = true;
-    return;
+    uint16_t flags = (uint16_t)(ram[0x2180 + h] | (ram[0x2181 + h] << 8));
+    uint16_t textStart = (uint16_t)(ram[0x2060 + h] | (ram[0x2061 + h] << 8));
+    uint16_t textLen = (uint16_t)(ram[0x20a0 + h] | (ram[0x20a1 + h] << 8));
+    int dx = 0;
+    if(tx >= 1 && tx + (int)cols == 30) {
+      dx = PPU_WIDE_MARGIN;
+    } else if(tx == 2 ||
+              (((flags & 0x0800u) != 0u) && tx >= 3 && tx <= 6)) {
+      dx = -PPU_WIDE_MARGIN;
+    } else {
+      continue;
+    }
+    int p = ppu->widePopupCount++;
+    int px = tx * 8;
+    int py = ty * 8;
+    int pw = (int)cols * 8;
+    int ph = (int)rows * 8;
+    int textW = ((int)cols - 2) * 8;
+    int textH = ((int)rows - 2) * 8;
+    int dw = textW + 2 * (PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_X);
+    int dh = textH + 2 * (PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_Y);
+    if(dw < 1) dw = 1;
+    if(dh < 1) dh = 1;
+    /* Bottom-row boxes (examine responses, prompts, bottom notices and
+     * pointer target-name labels) share one bottom edge just inside the
+     * corner margin.  Top notices keep their relative vertical stacking but
+     * move toward the top-left corner. */
+    int dstY;
+    if(py + ph >= 184) {
+      dstY = 224 - PPU_WIDE_POPUP_MARGIN - dh;
+    } else {
+      int rel = py > 16 ? py - 16 : 0;
+      dstY = PPU_WIDE_POPUP_MARGIN + rel / 2;
+    }
+    int dstX;
+    if(dx > 0) {
+      dstX = PPU_WIDE_WIDTH - PPU_WIDE_POPUP_MARGIN - dw;
+    } else {
+      int rel = px > 16 ? px - 16 : 0;
+      dstX = PPU_WIDE_POPUP_MARGIN + rel;
+    }
+    if(dstX < 0) dstX = 0;
+    if(dstX > PPU_WIDE_WIDTH - dw) dstX = PPU_WIDE_WIDTH - dw;
+    if(dstY < 0) dstY = 0;
+    if(dstY > 224 - dh) dstY = 224 - dh;
+    ppu->widePopupX[p] = px;
+    ppu->widePopupY[p] = py;
+    ppu->widePopupW[p] = pw;
+    ppu->widePopupH[p] = ph;
+    ppu->widePopupDx[p] = dx;
+    ppu->widePopupDstX[p] = dstX;
+    ppu->widePopupDstY[p] = dstY;
+    ppu->widePopupDstW[p] = dw;
+    ppu->widePopupDstH[p] = dh;
+    ppu->widePopupFlags[p] = flags;
+    ppu->widePopupTextStart[p] = textStart;
+    ppu->widePopupTextLen[p] = textLen;
   }
 }
 
@@ -1046,11 +1183,11 @@ static void ppuUpdateWideState(Ppu* ppu, int line) {
   if(!ppu->wideEnabled) {
     ppu->wideWorldMapValid = false;
     ppu->wideKeepPanelUI = false;
-    ppu->wideTargetLabelValid = false;
+    ppu->widePopupCount = 0;
     return;
   }
   const uint8_t* ram = ppu->snes ? ppu->snes->ram : NULL;
-  ppuUpdateWideTargetLabel(ppu);
+  ppuUpdateWidePopups(ppu);
   if(line <= 1) ppu->wideKeepPanelUI = false;
   /* $1F7E is set by the Start/Y full-screen character/status menu
    * ($80EA5E) and cleared when it closes ($80ECBF). Keep its native frame and
@@ -1288,26 +1425,34 @@ static void ppu_renderBgLine(Ppu* ppu, int y) {
           }
         }
       }
-      /* Wide View target-name label: the active bottom-right label window is
-       * an anchored BG2 window on the centered native screen.  Blank its old
-       * centered copy and draw it shifted right by one wide margin so it sits
-       * at the new bottom-right instead of under the wide field. */
-      bool labelMove = false, labelHide = false;
-      if(wideField && layer == 2 && ppu->wideTargetLabelValid) {
-        int ty = ppu->wideTargetLabelY;
-        if(y >= ty && y < ty + ppu->wideTargetLabelH) {
-          int oldX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN;
-          int newX = ppu->wideTargetLabelX + PPU_WIDE_MARGIN * 2;
-          int tw = ppu->wideTargetLabelW;
-          if(x >= newX && x < newX + tw) labelMove = true;
-          else if(x >= oldX && x < oldX + tw) labelHide = true;
+      /* Wide View popup text boxes: active left/right-anchored BG2 windows
+       * are scaled down and anchored to the wide screen corners.  Blank each
+       * centered native copy, then draw the scaled copy from its own source
+       * rectangle.  New copies win over old-copy blanking so overlapping
+       * boxes (e.g. an examine response and the pointer target-name label)
+       * never punch holes in each other. */
+      int popupDraw = -1;
+      bool popupHide = false;
+      if(wideField && layer == 2) {
+        for(int p = 0; p < ppu->widePopupCount; p++) {
+          int dx0 = ppu->widePopupDstX[p];
+          int dy0 = ppu->widePopupDstY[p];
+          if(x >= dx0 && x < dx0 + ppu->widePopupDstW[p] &&
+             y >= dy0 && y < dy0 + ppu->widePopupDstH[p]) {
+            popupDraw = p; /* higher window handles draw on top */
+          }
+          int oldX = ppu->widePopupX[p] + PPU_WIDE_MARGIN;
+          int oldY = ppu->widePopupY[p];
+          if(x >= oldX && x < oldX + ppu->widePopupW[p] &&
+             y >= oldY && y < oldY + ppu->widePopupH[p]) {
+            popupHide = true;
+          }
         }
       }
-      if(labelMove) {
-        lx = x - PPU_WIDE_MARGIN * 2 + bg->hScroll;
-        ly = y + bg->vScroll;
-        packed = ppu_getPixelForBgLayerRaw(ppu, lx & 0x3ff, ly & 0x3ff, layer);
-      } else if(labelHide) {
+      if(popupDraw >= 0) {
+        int p = popupDraw;
+        packed = ppu_getWidePopupRaw(ppu, p, x, y, layer);
+      } else if(popupHide) {
         packed = 0;
       } else if(worldWideMap && (layer == 0 || layer == 1)) {
         packed = ppu_getPixelForWideMapBgRaw(ppu, cx, ly, layer);

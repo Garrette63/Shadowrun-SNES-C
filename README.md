@@ -80,10 +80,11 @@ created `extracted_data/` with its ROM bank files.
   slot.
   The startup launcher's top entry, **Continue**, loads the most recently
   written save slot (free slot or quick slot, whichever was saved last) when
-  activated, and is the default selection when a save exists. Continue appears
-  only on the initial launcher and not in the in-game pause menu (which keeps
-  **RESUME GAME** at the top); it is disabled until a save exists and extracted
-  ROM data is available.
+  activated, and is the default selection when a save exists. It is disabled
+  until a save exists and extracted ROM data is available. The in-game pause
+  menu keeps **RESUME GAME** at the top and also provides **LOAD MOST RECENT**
+  directly below it, using the same latest-save loader; it is disabled when no
+  saves exist.
   The launcher uses the artwork in `enhanced/Launcher Logo.png` as its main
   header and streams `enhanced/Launcher Theme` as looping startup-launcher music;
   it stops when the game starts and does not play in the in-game pause menu.
@@ -93,7 +94,7 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.29`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.30`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
@@ -185,13 +186,16 @@ created `extracted_data/` with its ROM bank files.
   emulated/hybrid runtime paths). Older reference binaries and phase docs are
   historical tooling, not linked into `srrun_native`.
   **Extracted ROM data** can be created once from the startup launcher's
-  **Extract ROM Data** entry, which opens the system file picker for selecting a
-  `.sfc`/`.smc` image. The entry is only available on the initial standalone
-  launcher; it is grayed out and unusable in the in-game pause menu. Extraction validates the Shadowrun title, strips a
+  **EXTRACT ROM** entry, which opens the system file picker for selecting a
+  `.sfc`/`.smc` image. The entry sits just above **QUIT** and is only available
+  on the initial standalone launcher; it is removed completely from the in-game
+  pause menu. At launcher startup the extracted-data folder is checked once: if
+  valid files are already present, the button is shown green as
+  **ROM EXTRACTED!** instead. Extraction validates the Shadowrun title, strips a
   512-byte copier header if present, writes 32 KiB bank files to
   `extracted_data/banks/bank_NN.bin`, and records size/CRC32 in
   `extracted_data/manifest.ini` (gitignored). Once present, the runtime prefers
-  this folder over the ROM file, so a later setup can run without the original
+  this folder over the ROM file, so a later setup can skip the original
   `.sfc`; `SMK_USE_ROM=1` forces the raw ROM for diagnostics, and
   `--rom` may be omitted when extracted data exists.
   Native save contexts are portable across rebuilds of the same ROM: they store
@@ -224,10 +228,20 @@ created `extracted_data/` with its ROM bank files.
   `wide_view=1/0` in `smk_config.ini`). It renders a 352×224 logical viewport
   (704×448 at the PPU's 2x output): the native 256×224 screen stays centered
   and the extra world columns on both sides are decoded from the game's WRAM
-  field-map buffers (`$4684` BG0 / `$7684` BG1); fixed HUD/UI layers remain
-  anchored to the centered native viewport, except the pointer target-name box
-  at the bottom right, which is relocated to the wider screen's bottom-right
-  edge. During screen transitions, the
+  field-map buffers (`$4684` BG0 / `$7684` BG1). Fixed HUD/UI layers and
+  centered menus/panels remain anchored to the centered native viewport, while
+  field popup text boxes anchored to the native left/right margins move to the
+  corresponding Wide View corner: pointer target-name labels and right-aligned
+  notices hug the wide bottom-right corner, while Examine/thought responses,
+  item prompts and bottom key notices hug the wide bottom-left corner with
+  their relative indentation preserved (top-left "Too far" notices stay near
+  the top-left corner). Wide View popups are redrawn with a compact border and
+  an 8-pixel corner margin, so they are smaller than the native boxes while
+  their pixel-font text stays at native 1:1 resolution; the Examine and
+  mouse-over boxes share the same bottom edge and sit neatly close to the
+  corners. This covers all active popup shapes, including multiple simultaneous
+  scripted text boxes. During screen
+  transitions, the
   original bordered SNES viewport frame and its panel fill are rendered black
   instead of flashing the native border. Scripted dialogue/choice screens and
   the Enter/Start status menu keep their native border frames and panel fill

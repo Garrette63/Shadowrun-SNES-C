@@ -197,13 +197,36 @@ struct Ppu {
   // Scripted dialogue/choice panels keep their native inner border frame and
   // panel fill in Wide View instead of the black transition cleanup (appended).
   bool wideKeepPanelUI;
-  // Active bottom-right pointer target-name window on BG2, relocated into the
-  // new Wide View bottom-right (appended, not serialized).
-  bool wideTargetLabelValid;
-  int wideTargetLabelX;
-  int wideTargetLabelY;
-  int wideTargetLabelW;
-  int wideTargetLabelH;
+  // Wide View edge-anchored BG2 popup windows (not serialized).  The game
+  // places transient text boxes at native left/right margins (target labels
+  // ending at column 30; Examine/thought/prompt/notice boxes starting at
+  // column 2, plus indented thought lines at columns 4..6).  Each active popup
+  // is relocated by one wide margin: right-anchored boxes move right, all
+  // left-side boxes move left.
+#define PPU_WIDE_POPUP_MAX 16
+  // Wide View popups keep their pixel-font text at native 1:1 resolution but
+  // use a compact procedural border/padding so they are smaller than the
+  // native boxes and anchor neatly to the screen corners.
+#define PPU_WIDE_POPUP_BORDER 2
+#define PPU_WIDE_POPUP_PAD_X 2
+#define PPU_WIDE_POPUP_PAD_Y 2
+#define PPU_WIDE_POPUP_MARGIN 8
+  int widePopupCount;
+  int widePopupX[PPU_WIDE_POPUP_MAX];
+  int widePopupY[PPU_WIDE_POPUP_MAX];
+  int widePopupW[PPU_WIDE_POPUP_MAX];
+  int widePopupH[PPU_WIDE_POPUP_MAX];
+  int widePopupDx[PPU_WIDE_POPUP_MAX];
+  int widePopupDstX[PPU_WIDE_POPUP_MAX];
+  int widePopupDstY[PPU_WIDE_POPUP_MAX];
+  int widePopupDstW[PPU_WIDE_POPUP_MAX];
+  int widePopupDstH[PPU_WIDE_POPUP_MAX];
+  // Per-window tilemap parameters used to reconstruct each popup from its own
+  // border/text tiles instead of the composited native BG2 tilemap (which can
+  // contain another overlapping popup's pixels).
+  uint16_t widePopupFlags[PPU_WIDE_POPUP_MAX];
+  uint16_t widePopupTextStart[PPU_WIDE_POPUP_MAX];
+  uint16_t widePopupTextLen[PPU_WIDE_POPUP_MAX];
 };
 
 enum { ppu_pixelOutputFormatXBGR = 0, ppu_pixelOutputFormatBGRX = 1 };
