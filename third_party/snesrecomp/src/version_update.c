@@ -54,6 +54,8 @@
 #define SR_UPDATE_ASSET_NAME "shadowrun-native-windows-x86_64.zip"
 #elif defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
 #define SR_UPDATE_ASSET_NAME "shadowrun-native-linux-x86_64.tar.gz"
+#elif defined(__APPLE__)
+#define SR_UPDATE_ASSET_NAME "shadowrun-native-macos-universal.zip"
 #else
 #define SR_UPDATE_ASSET_NAME ""
 #endif
@@ -522,6 +524,16 @@ static bool extract_asset(const char *archive, const char *stage) {
     if (system(cmd) == 0) return true;
     snprintf(cmd, sizeof(cmd),
              "tar.exe -xf \"%s\" -C \"%s\" >NUL 2>&1", archive, stage);
+    return system(cmd) == 0;
+#elif defined(__APPLE__)
+    char qarchive[SR_UPDATE_PATH_MAX * 2], qstage[SR_UPDATE_PATH_MAX * 2];
+    shell_quote(archive, qarchive, sizeof(qarchive));
+    shell_quote(stage, qstage, sizeof(qstage));
+    char cmd[SR_UPDATE_PATH_MAX * 4 + 512];
+    snprintf(cmd, sizeof(cmd),
+             "unzip -q %s -d %s >/dev/null 2>&1 || "
+             "ditto -x -k %s %s >/dev/null 2>&1",
+             qarchive, qstage, qarchive, qstage);
     return system(cmd) == 0;
 #else
     char qarchive[SR_UPDATE_PATH_MAX * 2], qstage[SR_UPDATE_PATH_MAX * 2];

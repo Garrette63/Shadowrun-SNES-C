@@ -19,7 +19,7 @@ typedef enum LauncherChoice {
 typedef void (*LauncherLiveUpdateFn)(void *user, int scale, int filter,
                                      int display_mode, int aspect_mode,
                                      int integer_scale, int wide_view,
-                                     const char *shader, int hdr,
+                                     const char *shader, int hdr, int weather,
                                      int sharpen, int sharpen_level,
                                      int enhanced_music, int enhanced_sound,
                                      int music_volume, int sound_volume);
@@ -53,17 +53,17 @@ typedef struct LauncherExtractOps {
  * and block until the user resumes/starts the game or quits. `scale`, `filter`,
  * `display_mode` (SnesDisplayMode), `aspect_mode` (SnesAspectMode),
  * `speed` (1/2/3), `show_fps` (0/1), `mouse_aim` (0/1), `wide_view` (0/1),
- * `assault_auto` (0/1), `hdr` (0/1), `integer_scale` (0/1), `sharpen` (0/1),
- * `sharpen_level` (0..100), `enhanced_music` (0/1), `enhanced_sound` (0/1),
- * `music_volume` (0..100) and `sound_volume` (0..100) are updated in place if
- * changed from the Options screen. */
+ * `assault_auto` (0/1), `hdr` (0/1), `weather` (0/1), `integer_scale` (0/1),
+ * `sharpen` (0/1), `sharpen_level` (0..100), `enhanced_music` (0/1),
+ * `enhanced_sound` (0/1), `music_volume` (0..100) and `sound_volume` (0..100)
+ * are updated in place if changed from the Options screen. */
 LauncherChoice launcher_screen_show(struct SDL_Window *window,
                                     struct SDL_Renderer *renderer,
                                     int *scale, int *filter, int *display_mode,
                                     int *aspect_mode, int *speed, int *show_fps,
                                     int *mouse_aim, int *wide_view,
                                     int *assault_auto,
-                                    int *hdr, int *integer_scale,
+                                    int *hdr, int *weather, int *integer_scale,
                                     int *sharpen, int *sharpen_level,
                                     int *enhanced_music, int *enhanced_sound,
                                     int *music_volume, int *sound_volume,

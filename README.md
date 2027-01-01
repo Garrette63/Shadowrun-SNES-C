@@ -14,6 +14,10 @@ created `extracted_data/` with its ROM bank files.
 
 **Only the strict native version is supported for ongoing work.**
 
+Release packaging (Linux, Windows, and macOS universal) and the full
+verification/publish checklist are documented in
+[`docs/RELEASING.md`](https://github.com/Garrette63/Shadowrun-SNES-C/blob/main/docs/RELEASING.md).
+
 - Build and verify everything:
 
   ```bash
@@ -54,8 +58,10 @@ created `extracted_data/` with its ROM bank files.
   `enhanced/Shadowrun Icon.ico`, `launch-hidden.vbs`, and `create-shortcut.cmd`
   (or run `powershell -NoProfile -ExecutionPolicy Bypass -File .\create-shortcut.ps1`)
   to create Desktop and Start Menu shortcuts without leaving a console window
-  open. The game window also uses the icon when `enhanced/Shadowrun Icon.png`
-  is available.
+  open. macOS release packages include a universal (Intel + Apple Silicon)
+  `srrun_native` executable and an executable `play_native.command` launcher;
+  see `README-macOS.txt` in the package for Gatekeeper/first-run notes. The game
+  window also uses the icon when `enhanced/Shadowrun Icon.png` is available.
 
   Save slots live only in a dedicated `saves/` folder inside the game
   directory (for a source checkout, `<repo>/saves/`; for a release package, the
@@ -94,7 +100,7 @@ created `extracted_data/` with its ROM bank files.
   A small **MUSIC ON / MUSIC OFF** toggle sits in the lower-left corner of the
   startup launcher (click it or press **M**).
   The launcher shows the build version in its lower-right corner (for example
-  `NATIVE BUILD V1.0.30`), matching the GitHub release tag the binary was built
+  `NATIVE BUILD V1.0.31`), matching the GitHub release tag the binary was built
   from (the About page shows the same build version). The build configuration
   derives this from the repository tag, and a release build made before its tag
   exists can pin it with `SHADOWRUN_VERSION=vX.Y.Z bash tools/phase9_native.sh`.
@@ -104,7 +110,8 @@ created `extracted_data/` with its ROM bank files.
   build version; when a successful check confirms the build is current,
   **UP TO DATE** appears in the same spot. Clicking the update link opens a
   small dialog offering **RELEASE PAGE** (opens the release in the default
-  browser) or **UPDATE NOW** (downloads the matching Linux/Windows package,
+  browser) or **UPDATE NOW** (downloads the matching Linux, Windows, or macOS
+  package,
   replaces only program files, and restarts the game; `saves/`,
   `smk_config.ini`, `extracted_data/`, and the ROM are left untouched). In a
   source checkout, **UPDATE NOW** replaces only the built executable. Offline
@@ -415,10 +422,26 @@ created `extracted_data/` with its ROM bank files.
   apply WatermelonDS's input filtering choice (nearest for LCD/scanlines/xBR/HQ,
   linear for Quilez) and draw at the viewport. Desktop GPU costs vary by shader.
 
-  **HDR** is an **Options → HDR** toggle (persisted as `hdr=0/1`) that applies a
-  light color grade to the game picture: it boosts saturation and deepens
-  blacks/shadows (via the OpenGL post-process pass). It works with or without a
-  selected shader, and is applied after the shader pass when both are enabled.
+  **HDR** is an **Options → HDR** toggle (default OFF, persisted as `hdr=0/1`)
+  that applies a
+  moody cinematic color grade to the game picture: low saturation, deepened
+  blacks and midtones, cool teal-leaning shadows, warm amber highlights and a
+  subtle edge vignette (via the OpenGL post-process pass). It works with or
+  without a selected shader, and is applied after the shader pass when both are
+  enabled. Human character sprites, Kitsune, and the human portrait skin palette
+  are excluded from the HDR grade so their skin colors stay true to the original
+  palette.
+
+  **Weather** is an **Options → WEATHER** toggle (default OFF, persisted as
+  `weather=0/1`) independent of HDR. When enabled it dims and cools the scene,
+  adds warm
+  dithered street-lamp pools around detected street lamps, overlays animated
+  pixel-art rain streaks and ground splashes anchored to the world scroll, and
+  mixes a quiet procedural rain ambience (stereo filtered wash, slow gusts and
+  sparse droplet ticks) that follows **Options → SOUND VOL**. Weather works with
+  HDR on or off; an OpenGL renderer is required for the visual weather pass.
+  HDR by itself no longer enables rain or the rainy lighting—turn on WEATHER
+  separately.
 
   **Sharpening** is an **Options → SHARPEN** toggle (persisted as
   `sharpen=0/1`). When enabled, a **STRENGTH** slider appears directly below it

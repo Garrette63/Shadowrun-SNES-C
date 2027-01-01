@@ -1035,10 +1035,14 @@ static uint16_t ppu_getWidePopupRaw(Ppu* ppu, int p, int x, int y, int layer) {
               : (bitDepth == 4) ? (paletteNum << 4)
                                 : (paletteNum << 8);
   uint16_t fill = (uint16_t)(palBase + 3);
+  /* Native window tiles all use the high BG priority bit (tile bit $2000,
+   * packed pixel bit $8000).  The procedural border/fill must carry the same
+   * priority or the field background layers will cover the box and leave
+   * only the text visible over water/floor tiles. */
   if(lx == 0 || ly == 0 || lx == dw - 1 || ly == dh - 1)
-    return (uint16_t)(palBase + 1); /* bright outer border */
+    return (uint16_t)((palBase + 1) | 0x8000); /* bright outer border */
   if(lx == 1 || ly == 1 || lx == dw - 2 || ly == dh - 2)
-    return (uint16_t)(palBase + 2); /* white inner border */
+    return (uint16_t)((palBase + 2) | 0x8000); /* white inner border */
   int offX = PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_X;
   int offY = PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_Y;
   int tx = lx - offX;
@@ -1046,7 +1050,7 @@ static uint16_t ppu_getWidePopupRaw(Ppu* ppu, int p, int x, int y, int layer) {
   int textW = (cols - 2) * 8;
   int textH = (rows - 2) * 8;
   if(tx < 0 || ty < 0 || tx >= textW || ty >= textH)
-    return fill;
+    return (uint16_t)(fill | 0x8000);
   int cellX = tx >> 3;
   int cellY = ty >> 3;
   int innerCols = cols - 2;
@@ -1057,7 +1061,7 @@ static uint16_t ppu_getWidePopupRaw(Ppu* ppu, int p, int x, int y, int layer) {
   BgLayer* bg = &ppu->bgLayer[layer];
   bool wideTiles = bg->bigTiles || ppu->mode == 5 || ppu->mode == 6;
   int pix = ppu_decodeTilePixelRaw(ppu, layer, tile, tx, ty, bitDepth, wideTiles);
-  if(!pix) return fill;
+  if(!pix) return (uint16_t)(fill | 0x8000);
   return (uint16_t)(pix | 0x8000u); /* popup tiles use high BG priority */
 }
 

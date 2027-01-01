@@ -16,6 +16,7 @@ mkdir -p build work/gen
 # GitHub release tag (SHADOWRUN_VERSION=vX.Y.Z overrides it for release builds
 # made before the tag exists).
 cmake -S "$SR" -B "$SR/build" -DSNESRECOMP_MENU=OFF -DCMAKE_BUILD_TYPE=Release \
+  -DSHADOWRUN_VERSION="${SHADOWRUN_VERSION:-}" \
   -DCMAKE_EXE_LINKER_FLAGS=-lm >/dev/null
 cmake --build "$SR/build" -j"$(nproc)" >/dev/null
 

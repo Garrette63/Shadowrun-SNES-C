@@ -70,6 +70,7 @@ static int           s_mouse_aim = 1;    /* Options -> Mouse Aim/controls toggle
 static int           s_wide_view = 1;    /* Options -> Wide View toggle */
 static int           s_assault_auto = 1; /* Options -> Assault Auto (AR/AC auto fire) */
 static int           s_hdr = 0;          /* Options -> HDR (saturation + deep blacks) */
+static int           s_weather = 0;      /* Options -> Weather (rain visuals + sound) */
 static int           s_sharpen = 0;      /* Options -> Sharpen toggle */
 static int           s_sharpen_level = 30; /* Options -> Sharpen slider (0..100%) */
 static int           s_enhanced_music = 1; /* Options -> Enhanced Music (MP3 replacement) */
@@ -790,6 +791,7 @@ static void config_load_graphics(void) {
         else if (!strcmp(key, "wide_view")) s_wide_view = n ? 1 : 0;
         else if (!strcmp(key, "assault_auto")) s_assault_auto = n ? 1 : 0;
         else if (!strcmp(key, "hdr")) s_hdr = n ? 1 : 0;
+        else if (!strcmp(key, "weather")) s_weather = n ? 1 : 0;
         else if (!strcmp(key, "sharpen")) s_sharpen = n ? 1 : 0;
         else if (!strcmp(key, "sharpen_level")) s_sharpen_level = n;
         else if (!strcmp(key, "enhanced_music")) s_enhanced_music = n ? 1 : 0;
@@ -807,6 +809,7 @@ static void config_load_graphics(void) {
     s_wide_view = s_wide_view ? 1 : 0;
     s_assault_auto = s_assault_auto ? 1 : 0;
     s_hdr = s_hdr ? 1 : 0;
+    s_weather = s_weather ? 1 : 0;
     s_sharpen = s_sharpen ? 1 : 0;
     if (s_sharpen_level < 0) s_sharpen_level = 0;
     if (s_sharpen_level > 100) s_sharpen_level = 100;
@@ -838,6 +841,7 @@ static void config_save_graphics(void) {
     bool seen_mouse = false, seen_wide = false, seen_shader = false;
     bool seen_assault = false;
     bool seen_hdr = false;
+    bool seen_weather = false;
     bool seen_sharpen = false, seen_sharpen_level = false;
     bool seen_enhanced = false;
     bool seen_enhanced_sound = false;
@@ -885,6 +889,9 @@ static void config_save_graphics(void) {
                 } else if (!strcmp(key, "hdr") && !seen_hdr) {
                     fprintf(out, "hdr=%d\n", s_hdr);
                     seen_hdr = ours = true;
+                } else if (!strcmp(key, "weather") && !seen_weather) {
+                    fprintf(out, "weather=%d\n", s_weather);
+                    seen_weather = ours = true;
                 } else if (!strcmp(key, "sharpen") && !seen_sharpen) {
                     fprintf(out, "sharpen=%d\n", s_sharpen);
                     seen_sharpen = ours = true;
@@ -913,6 +920,7 @@ static void config_save_graphics(void) {
                            !strcmp(key, "assault_auto") ||
                            !strcmp(key, "shader") ||
                            !strcmp(key, "hdr") ||
+                           !strcmp(key, "weather") ||
                            !strcmp(key, "sharpen") ||
                            !strcmp(key, "sharpen_level") ||
                            !strcmp(key, "enhanced_music") ||
@@ -945,6 +953,7 @@ static void config_save_graphics(void) {
     if (!seen_shader)  fprintf(out, "shader=%s\n",
                                s_shader_name[0] ? s_shader_name : "none");
     if (!seen_hdr)     fprintf(out, "hdr=%d\n", s_hdr);
+    if (!seen_weather) fprintf(out, "weather=%d\n", s_weather);
     if (!seen_sharpen) fprintf(out, "sharpen=%d\n", s_sharpen);
     if (!seen_sharpen_level) fprintf(out, "sharpen_level=%d\n", s_sharpen_level);
     if (!seen_enhanced) fprintf(out, "enhanced_music=%d\n", s_enhanced_music);
@@ -1697,6 +1706,20 @@ static SDL_Rect game_destination_rect(int out_w, int out_h, int menu_h) {
     return dst;
 }
 
+/* Field camera scroll in logical pixels.  WRAM $0CE0/$0CE2 are quarter-pixel
+ * scroll values; the rain shader uses this to stay anchored in the world
+ * instead of moving with the screen. */
+static void rain_world_scroll(float *sx, float *sy) {
+    *sx = 0.0f;
+    *sy = 0.0f;
+    Snes *sn = snesrecomp_get_snes();
+    if (!sn) return;
+    int wx = (int)sn->ram[0x0ce0] | ((int)sn->ram[0x0ce1] << 8);
+    int wy = (int)sn->ram[0x0ce2] | ((int)sn->ram[0x0ce3] << 8);
+    *sx = (float)(wx >> 2);
+    *sy = (float)(wy >> 2);
+}
+
 /* Draw the current texture's active picture into the window, optionally below
  * the ImGui menu bar, with black (or menu-bar-coloured) borders. */
 static void render_game_scene(int menu_h) {
@@ -1722,7 +1745,10 @@ static void render_game_scene(int menu_h) {
     if (s_have_last_frame && shader_gl_active()) {
         SDL_RenderFlush(s_renderer);
         int fbw = snesrecomp_framebuffer_width();
-        if (shader_gl_render(s_last_frame, fbw, rx, ry, rw, rh, &dst))
+        float scroll_x = 0.0f, scroll_y = 0.0f;
+        rain_world_scroll(&scroll_x, &scroll_y);
+        if (shader_gl_render(s_last_frame, fbw, rx, ry, rw, rh, &dst,
+                             scroll_x, scroll_y))
             return;
     }
     SDL_RenderCopy(s_renderer, s_texture, &src, &dst);
@@ -1922,7 +1948,7 @@ static bool shader_name_equal(const char *a, const char *b) {
 static void apply_live_graphics(int scale, int filter, int display_mode,
                                 int aspect_mode, int integer_scale,
                                 int wide_view, const char *shader, int hdr,
-                                int sharpen, int sharpen_level,
+                                int weather, int sharpen, int sharpen_level,
                                 bool save_config) {
     if (scale < 1) scale = 1;
     if (scale > 6) scale = 6;
@@ -1934,6 +1960,7 @@ static void apply_live_graphics(int scale, int filter, int display_mode,
     int integer = integer_scale ? 1 : 0;
     int wide = wide_view ? 1 : 0;
     int hdr_on = hdr ? 1 : 0;
+    int weather_on = weather ? 1 : 0;
     int sharpen_on = sharpen ? 1 : 0;
     if (sharpen_level < 0) sharpen_level = 0;
     if (sharpen_level > 100) sharpen_level = 100;
@@ -1945,14 +1972,17 @@ static void apply_live_graphics(int scale, int filter, int display_mode,
                        aspect_mode != s_aspect_mode ||
                        integer != s_integer_scale ||
                        wide != old_wide ||
-                       hdr_on != s_hdr || shader_changed ||
+                       hdr_on != s_hdr || weather_on != s_weather ||
+                       shader_changed ||
                        sharpen_on != s_sharpen ||
                        sharpen_level != s_sharpen_level;
     if (shader_changed) apply_shader_choice(shader);
     shader_gl_set_filter(filter != 0);
     shader_gl_set_hdr(hdr_on != 0);
+    shader_gl_set_weather(weather_on != 0);
     shader_gl_set_sharpen(sharpen_on != 0, sharpen_level);
     s_hdr = hdr_on;
+    s_weather = weather_on;
     s_sharpen = sharpen_on;
     s_sharpen_level = sharpen_level;
 
@@ -1981,9 +2011,9 @@ static void apply_live_graphics(int scale, int filter, int display_mode,
         apply_window_mode(s_window, display_mode, scale);
     }
     if (cfg_changed) {
-        SR_LOG_INFO("display: mode=%d scale=%d aspect=%d integer=%d filter=%d wide=%d hdr=%d sharpen=%d%%",
+        SR_LOG_INFO("display: mode=%d scale=%d aspect=%d integer=%d filter=%d wide=%d hdr=%d weather=%d sharpen=%d%%",
                     display_mode, scale, aspect_mode, integer, filter, wide,
-                    hdr_on, sharpen_on ? sharpen_level : 0);
+                    hdr_on, weather_on, sharpen_on ? sharpen_level : 0);
         if (save_config) config_save_graphics();
     }
 }
@@ -1993,15 +2023,16 @@ static void apply_live_graphics(int scale, int filter, int display_mode,
 static void pause_live_update(void *user, int scale, int filter,
                               int display_mode, int aspect_mode,
                               int integer_scale, int wide_view,
-                              const char *shader, int hdr, int sharpen,
-                              int sharpen_level, int enhanced_music,
-                              int enhanced_sound, int music_volume,
-                              int sound_volume) {
+                              const char *shader, int hdr, int weather,
+                              int sharpen, int sharpen_level,
+                              int enhanced_music, int enhanced_sound,
+                              int music_volume, int sound_volume) {
     (void)user;
     apply_audio_volume_settings(music_volume, sound_volume);
     apply_enhanced_sound_setting(enhanced_sound);
     apply_live_graphics(scale, filter, display_mode, aspect_mode, integer_scale,
-                        wide_view, shader, hdr, sharpen, sharpen_level, false);
+                        wide_view, shader, hdr, weather, sharpen,
+                        sharpen_level, false);
     apply_enhanced_music_setting(enhanced_music);
     render_game_scene(0);
 }
@@ -2011,13 +2042,14 @@ static void pause_live_update(void *user, int scale, int filter,
 static void startup_volume_live_update(void *user, int scale, int filter,
                                        int display_mode, int aspect_mode,
                                        int integer_scale, int wide_view,
-                                       const char *shader, int hdr,
+                                       const char *shader, int hdr, int weather,
                                        int sharpen, int sharpen_level,
                                        int enhanced_music, int enhanced_sound,
                                        int music_volume, int sound_volume) {
     (void)user; (void)scale; (void)filter; (void)display_mode;
     (void)aspect_mode; (void)integer_scale; (void)wide_view; (void)shader;
-    (void)hdr; (void)sharpen; (void)sharpen_level; (void)enhanced_music;
+    (void)hdr; (void)weather; (void)sharpen; (void)sharpen_level;
+    (void)enhanced_music;
     apply_audio_volume_settings(music_volume, sound_volume);
     apply_enhanced_sound_setting(enhanced_sound);
 }
@@ -2034,6 +2066,7 @@ bool platform_init(const char *window_title, int scale) {
     s_assault_auto = 1;
     s_integer_scale = 1;
     s_hdr = 0;
+    s_weather = 0;
     s_sharpen = 0;
     s_sharpen_level = 30;
     s_shader_name[0] = '\0';
@@ -2197,15 +2230,16 @@ bool platform_init(const char *window_title, int scale) {
     shader_gl_init(s_window, s_renderer);
     shader_gl_set_filter(s_cur_filter != 0);
     shader_gl_set_hdr(s_hdr != 0);
+    shader_gl_set_weather(s_weather != 0);
     shader_gl_set_sharpen(s_sharpen != 0, s_sharpen_level);
     if (s_shader_name[0]) apply_shader_choice(s_shader_name);
     menu_overlay_set_graphics_settings(s_cur_scale, s_cur_filter,
                                        s_display_mode, s_aspect_mode);
-    SR_LOG_INFO("platform: settings scale=%d filter=%d display=%d aspect=%d integer=%d speed=%d show_fps=%d mouse_aim=%d wide_view=%d assault_auto=%d shader=%s hdr=%d sharpen=%d/%d enhanced_music=%d enhanced_sound=%d music_volume=%d sound_volume=%d",
+    SR_LOG_INFO("platform: settings scale=%d filter=%d display=%d aspect=%d integer=%d speed=%d show_fps=%d mouse_aim=%d wide_view=%d assault_auto=%d shader=%s hdr=%d weather=%d sharpen=%d/%d enhanced_music=%d enhanced_sound=%d music_volume=%d sound_volume=%d",
                 s_cur_scale, s_cur_filter, s_display_mode, s_aspect_mode,
                 s_integer_scale, s_speed, s_show_fps, s_mouse_aim, s_wide_view,
                 s_assault_auto,
-                s_shader_name[0] ? s_shader_name : "none", s_hdr,
+                s_shader_name[0] ? s_shader_name : "none", s_hdr, s_weather,
                 s_sharpen, s_sharpen_level, s_enhanced_music, s_enhanced_sound,
                 s_music_volume, s_sound_volume);
     if (s_cur_scale != scale) {
@@ -2418,6 +2452,7 @@ static bool show_launcher_internal(bool resume_mode) {
     int wide_view = s_wide_view;
     int assault_auto = s_assault_auto;
     int hdr = s_hdr;
+    int weather = s_weather;
     int integer_scale = s_integer_scale;
     int sharpen = s_sharpen;
     int sharpen_level = s_sharpen_level;
@@ -2442,7 +2477,7 @@ static bool show_launcher_internal(bool resume_mode) {
     LauncherChoice choice = launcher_screen_show(
         s_window, s_renderer, &scale, &filter, &display_mode, &aspect_mode,
         &speed, &show_fps, &mouse_aim, &wide_view, &assault_auto,
-        &hdr, &integer_scale,
+        &hdr, &weather, &integer_scale,
         &sharpen, &sharpen_level, &enhanced_music, &enhanced_sound,
         &music_volume, &sound_volume,
         shader, (int)sizeof(shader), resume_mode,
@@ -2479,6 +2514,8 @@ static bool show_launcher_internal(bool resume_mode) {
         apply_shader_choice(shader);
         shader_gl_set_hdr(hdr != 0);
         s_hdr = hdr ? 1 : 0;
+        shader_gl_set_weather(weather != 0);
+        s_weather = weather ? 1 : 0;
         s_integer_scale = integer_scale ? 1 : 0;
         if (sharpen_level < 0) sharpen_level = 0;
         if (sharpen_level > 100) sharpen_level = 100;
@@ -2492,7 +2529,8 @@ static bool show_launcher_internal(bool resume_mode) {
         return false;
     }
     apply_live_graphics(scale, filter, display_mode, aspect_mode, integer_scale,
-                        wide_view, shader, hdr, sharpen, sharpen_level, true);
+                        wide_view, shader, hdr, weather, sharpen,
+                        sharpen_level, true);
     apply_enhanced_music_setting(enhanced_music);
     config_save_graphics();
     if (!resume_mode) platform_apply_game_display_mode();
@@ -2603,6 +2641,188 @@ void platform_present_frame(const uint8_t *framebuffer) {
     }
 }
 
+/* Procedural rain ambience for the Weather effect: muted multi-band wash,
+ * slow random swells/gusts, airy variation and occasional soft droplet
+ * ticks.  All state is static so the sound stays continuous across
+ * per-frame audio queues. */
+#define RAIN_TICK_VOICES 4
+typedef struct RainTick {
+    int remaining;
+    int total;
+    float phase;
+    float inc;
+    float amp;
+    float gl;
+    float gr;
+    float noise_mix;
+    uint32_t seed;
+} RainTick;
+
+static uint32_t s_rain_rng_l = 0x9E3779B9u;
+static uint32_t s_rain_rng_r = 0xA341316Cu;
+static uint32_t s_rain_rng_t = 0x51ED270Bu;
+static uint32_t s_rain_rng_m = 0xC2B2AE35u;
+static float s_rain_low_l = 0.0f, s_rain_low_r = 0.0f;
+static float s_rain_mid_l = 0.0f, s_rain_mid_r = 0.0f;
+static float s_rain_air_l = 0.0f, s_rain_air_r = 0.0f;
+static float s_rain_swell = 1.0f, s_rain_swell_target = 1.0f;
+static int s_rain_swell_timer = 0;
+static float s_rain_gust_l = 1.0f, s_rain_gust_r = 1.0f;
+static float s_rain_gust_tl = 1.0f, s_rain_gust_tr = 1.0f;
+static int s_rain_gust_timer = 0;
+static float s_rain_airmod_l = 1.0f, s_rain_airmod_r = 1.0f;
+static float s_rain_airmod_tl = 1.0f, s_rain_airmod_tr = 1.0f;
+static int s_rain_air_timer = 0;
+static float s_rain_fade = 0.0f;
+static int s_rain_tick_timer = 200;
+static RainTick s_rain_ticks[RAIN_TICK_VOICES];
+
+static inline uint32_t rain_xorshift(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+static inline float rain_noise(uint32_t *state) {
+    uint32_t x = rain_xorshift(state);
+    return (float)(int32_t)x * (1.0f / 2147483648.0f);
+}
+
+static void rain_sound_mix(int16_t *mix, int frames) {
+    if (!mix || frames <= 0) return;
+    float volume = (float)effective_sound_volume() / 100.0f;
+    if (volume <= 0.0f) return;
+
+    const float two_pi = 6.28318530718f;
+    const float rate = 32040.0f;
+    const float fade_step = 1.0f / (rate * 0.50f);
+    const float base_gain = 0.09f * volume;
+
+    for (int i = 0; i < frames; i++) {
+        float wl = rain_noise(&s_rain_rng_l);
+        float wr = rain_noise(&s_rain_rng_r);
+        s_rain_low_l += (wl - s_rain_low_l) * 0.012f;
+        s_rain_low_r += (wr - s_rain_low_r) * 0.012f;
+        s_rain_mid_l += (wl - s_rain_mid_l) * 0.075f;
+        s_rain_mid_r += (wr - s_rain_mid_r) * 0.075f;
+        s_rain_air_l += (wl - s_rain_air_l) * 0.16f;
+        s_rain_air_r += (wr - s_rain_air_r) * 0.16f;
+
+        if (s_rain_swell_timer-- <= 0) {
+            s_rain_swell_timer = 12000 +
+                (int)(fabsf(rain_noise(&s_rain_rng_m)) * 24000.0f);
+            s_rain_swell_target = 0.76f +
+                0.36f * fabsf(rain_noise(&s_rain_rng_m));
+        }
+        s_rain_swell += (s_rain_swell_target - s_rain_swell) * 0.00008f;
+
+        if (s_rain_gust_timer-- <= 0) {
+            s_rain_gust_timer = 3000 +
+                (int)(fabsf(rain_noise(&s_rain_rng_m)) * 7000.0f);
+            s_rain_gust_tl = 0.66f +
+                0.55f * fabsf(rain_noise(&s_rain_rng_m));
+            s_rain_gust_tr = 0.66f +
+                0.55f * fabsf(rain_noise(&s_rain_rng_m));
+        }
+        s_rain_gust_l += (s_rain_gust_tl - s_rain_gust_l) * 0.0010f;
+        s_rain_gust_r += (s_rain_gust_tr - s_rain_gust_r) * 0.0010f;
+
+        if (s_rain_air_timer-- <= 0) {
+            s_rain_air_timer = 900 +
+                (int)(fabsf(rain_noise(&s_rain_rng_m)) * 3500.0f);
+            s_rain_airmod_tl = 0.50f +
+                0.80f * fabsf(rain_noise(&s_rain_rng_m));
+            s_rain_airmod_tr = 0.50f +
+                0.80f * fabsf(rain_noise(&s_rain_rng_m));
+        }
+        s_rain_airmod_l += (s_rain_airmod_tl - s_rain_airmod_l) * 0.0045f;
+        s_rain_airmod_r += (s_rain_airmod_tr - s_rain_airmod_r) * 0.0045f;
+
+        if (--s_rain_tick_timer <= 0) {
+            float rr[5];
+            for (int k = 0; k < 5; k++)
+                rr[k] = fabsf(rain_noise(&s_rain_rng_t));
+            int best = 0;
+            for (int v = 1; v < RAIN_TICK_VOICES; v++) {
+                if (s_rain_ticks[v].remaining < s_rain_ticks[best].remaining)
+                    best = v;
+            }
+            RainTick *t = &s_rain_ticks[best];
+            int dur = 180 + (int)(rr[4] * 900.0f);
+            float freq, noise_mix;
+            if (rr[4] > 0.72f) {
+                freq = 420.0f + rr[1] * 900.0f;
+                dur = (int)(dur * 1.4f);
+                noise_mix = 0.25f + 0.30f * rr[0];
+            } else {
+                freq = 750.0f + rr[1] * 1700.0f;
+                noise_mix = 0.22f + 0.38f * rr[0];
+            }
+            t->remaining = dur;
+            t->total = dur;
+            t->phase = 0.0f;
+            t->inc = two_pi * freq / rate;
+            t->amp = 0.018f + rr[2] * 0.030f;
+            t->noise_mix = noise_mix;
+            float pan = rain_noise(&s_rain_rng_t) * 0.85f;
+            if (pan < -0.85f) pan = -0.85f;
+            if (pan > 0.85f) pan = 0.85f;
+            t->gl = sqrtf((1.0f - pan) * 0.5f);
+            t->gr = sqrtf((1.0f + pan) * 0.5f);
+            t->seed = rain_xorshift(&s_rain_rng_t);
+            s_rain_tick_timer = 1200 + (int)(rr[0] * 3000.0f);
+            if (rr[4] > 0.82f)
+                s_rain_tick_timer = (int)(s_rain_tick_timer * 0.45f);
+            if (s_rain_tick_timer < 1) s_rain_tick_timer = 1;
+        }
+
+        float tl = 0.0f, tr = 0.0f;
+        for (int v = 0; v < RAIN_TICK_VOICES; v++) {
+            RainTick *t = &s_rain_ticks[v];
+            if (t->remaining <= 0) continue;
+            float env = (float)t->remaining / (float)t->total;
+            env *= env;
+            int elapsed = t->total - t->remaining;
+            if (elapsed < 48) env *= (float)elapsed / 48.0f;
+            float nz = rain_noise(&t->seed);
+            float s = (sinf(t->phase) * (1.0f - t->noise_mix) +
+                       nz * t->noise_mix) * env * t->amp;
+            tl += s * t->gl;
+            tr += s * t->gr;
+            t->phase += t->inc;
+            t->inc *= 0.99995f;
+            t->remaining--;
+        }
+
+        s_rain_fade += fade_step;
+        if (s_rain_fade > 1.0f) s_rain_fade = 1.0f;
+        float gain = base_gain * s_rain_fade;
+        float body_l = (s_rain_low_l * 1.0f + s_rain_mid_l * 0.75f) *
+                       s_rain_swell * s_rain_gust_l;
+        float body_r = (s_rain_low_r * 1.0f + s_rain_mid_r * 0.75f) *
+                       s_rain_swell * s_rain_gust_r;
+        float air_l = s_rain_air_l * 0.42f * s_rain_swell *
+                      s_rain_airmod_l;
+        float air_r = s_rain_air_r * 0.42f * s_rain_swell *
+                      s_rain_airmod_r;
+        float l = (body_l + air_l + tl) * gain;
+        float r = (body_r + air_r + tr) * gain;
+        int il = (int)(l * 32767.0f + (l >= 0.0f ? 0.5f : -0.5f));
+        int ir = (int)(r * 32767.0f + (r >= 0.0f ? 0.5f : -0.5f));
+        int sl = (int)mix[i * 2] + il;
+        int sr = (int)mix[i * 2 + 1] + ir;
+        if (sl > 32767) sl = 32767;
+        else if (sl < -32768) sl = -32768;
+        if (sr > 32767) sr = 32767;
+        else if (sr < -32768) sr = -32768;
+        mix[i * 2] = (int16_t)sl;
+        mix[i * 2 + 1] = (int16_t)sr;
+    }
+}
+
 void platform_queue_audio(const int16_t *samples, int sample_count) {
     /* Restore any temporary SFX tweak after this frame's APU catch-up
      * consumed the SPC command (headless/scripted runs included). */
@@ -2631,6 +2851,16 @@ void platform_queue_audio(const int16_t *samples, int sample_count) {
                 }
                 enhanced_music_mix(mixed, sample_count);
                 use_mixed = true;
+            }
+            /* The rain visuals live in the Weather post-process pass; add
+             * matching procedural rain ambience whenever Weather is active. */
+            if (shader_gl_active() && shader_gl_weather_enabled()) {
+                if (!use_mixed) {
+                    memcpy(mixed, samples,
+                           (size_t)sample_count * 2 * sizeof(int16_t));
+                    use_mixed = true;
+                }
+                rain_sound_mix(mixed, sample_count);
             }
         }
         if (use_mixed) play_samples = mixed;

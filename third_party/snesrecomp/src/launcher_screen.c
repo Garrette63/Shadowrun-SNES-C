@@ -43,7 +43,7 @@
 #define SHADER_FILE_MAX 32
 #define SHADER_DROPDOWN_VISIBLE 4
 #define OPT_ROW_H 15
-#define OPT_ROW_GAP 1
+#define OPT_ROW_GAP 0
 #define OPT_ROW_Y0 128
 
 typedef enum LauncherPage {
@@ -114,6 +114,7 @@ typedef enum OptionRow {
     OPT_SOUND_VOLUME,
     OPT_SHADER,
     OPT_HDR,
+    OPT_WEATHER,
     OPT_SHARPEN,
     OPT_SHARPEN_LEVEL,
     OPT_BACK
@@ -145,6 +146,7 @@ typedef struct Launcher {
     int wide_view;
     int assault_auto;
     int hdr;
+    int weather;
     int integer_scale;
     int sharpen;
     int sharpen_level;
@@ -1162,7 +1164,7 @@ static bool render_logo_header(Launcher *L) {
 }
 
 static int options_visible_count(const Launcher *L) {
-    return 18 + (L->sharpen ? 1 : 0);
+    return 19 + (L->sharpen ? 1 : 0);
 }
 
 static OptionRow option_row_at(const Launcher *L, int idx) {
@@ -1319,13 +1321,15 @@ static void render_launcher(Launcher *L) {
             "DISPLAY MODE", "WINDOW SCALE", "ASPECT RATIO", "INTEGER SCALE",
             "FILTER", "GAME SPEED", "SHOW FPS", "MOUSE AIM", "WIDE VIEW",
             "ASSAULT AUTO", "ENHANCED MUSIC", "ENHANCED SOUND", "MUSIC VOL",
-            "SOUND VOL", "SHADER", "HDR", "SHARPEN", "STRENGTH", "BACK"
+            "SOUND VOL", "SHADER", "HDR", "WEATHER", "SHARPEN", "STRENGTH",
+            "BACK"
         };
         static const char *mode_names[] = { "BORDERLESS", "FULLSCREEN", "WINDOWED" };
         static const char *aspect_names[] = { "8:7 NATIVE", "4:3 TV", "STRETCH" };
         static const char *speed_names[] = { "1X", "2X", "3X" };
         char scale_val[16], filter_val[16], fps_val[8], mouse_val[8];
-        char wide_val[8], assault_val[8], hdr_val[8], integer_val[8];
+        char wide_val[8], assault_val[8], hdr_val[8], weather_val[8];
+        char integer_val[8];
         char sharpen_val[8], enhanced_val[8], enhanced_sound_val[8];
         char shader_val[32];
         int dm = L->display_mode;
@@ -1341,6 +1345,8 @@ static void render_launcher(Launcher *L) {
         snprintf(wide_val, sizeof(wide_val), "%s", L->wide_view ? "ON" : "OFF");
         snprintf(assault_val, sizeof(assault_val), "%s", L->assault_auto ? "ON" : "OFF");
         snprintf(hdr_val, sizeof(hdr_val), "%s", L->hdr ? "ON" : "OFF");
+        snprintf(weather_val, sizeof(weather_val), "%s",
+                 L->weather ? "ON" : "OFF");
         snprintf(integer_val, sizeof(integer_val), "%s", L->integer_scale ? "ON" : "OFF");
         snprintf(sharpen_val, sizeof(sharpen_val), "%s", L->sharpen ? "ON" : "OFF");
         snprintf(enhanced_val, sizeof(enhanced_val), "%s", L->enhanced_music ? "ON" : "OFF");
@@ -1415,6 +1421,7 @@ static void render_launcher(Launcher *L) {
                                 row == OPT_ENHANCED_SOUND ? enhanced_sound_val :
                                 row == OPT_SHADER ? shader_val :
                                 row == OPT_HDR ? hdr_val :
+                                row == OPT_WEATHER ? weather_val :
                                 row == OPT_SHARPEN ? sharpen_val : NULL;
             draw_button(c, x, y, w, h, labels[row], value, sel);
             if (row == OPT_SHADER)
@@ -1596,6 +1603,9 @@ static void change_option(Launcher *L, int dir) {
         }
         case OPT_HDR:
             L->hdr = L->hdr ? 0 : 1;
+            break;
+        case OPT_WEATHER:
+            L->weather = L->weather ? 0 : 1;
             break;
         case OPT_SHARPEN:
             L->sharpen = L->sharpen ? 0 : 1;
@@ -2568,7 +2578,7 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
                                     int *aspect_mode, int *speed, int *show_fps,
                                     int *mouse_aim, int *wide_view,
                                     int *assault_auto,
-                                    int *hdr, int *integer_scale,
+                                    int *hdr, int *weather, int *integer_scale,
                                     int *sharpen, int *sharpen_level,
                                     int *enhanced_music, int *enhanced_sound,
                                     int *music_volume, int *sound_volume,
@@ -2597,6 +2607,7 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
     L.wide_view = wide_view ? (*wide_view != 0) : 1;
     L.assault_auto = assault_auto ? (*assault_auto != 0) : 1;
     L.hdr = hdr ? (*hdr != 0) : 0;
+    L.weather = weather ? (*weather != 0) : 0;
     L.integer_scale = integer_scale ? (*integer_scale != 0) : 1;
     L.sharpen = sharpen ? (*sharpen != 0) : 0;
     L.sharpen_level = (sharpen_level && *sharpen_level >= 0 &&
@@ -2683,8 +2694,8 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
         if (L.live_update)
             L.live_update(L.live_user, L.scale, L.filter, L.display_mode,
                           L.aspect_mode, L.integer_scale, L.wide_view,
-                          L.shader, L.hdr, L.sharpen, L.sharpen_level,
-                          L.enhanced_music, L.enhanced_sound,
+                          L.shader, L.hdr, L.weather, L.sharpen,
+                          L.sharpen_level, L.enhanced_music, L.enhanced_sound,
                           L.music_volume, L.sound_volume);
 
         SDL_GetRendererOutputSize(renderer, &L.cv.out_w, &L.cv.out_h);
@@ -2737,6 +2748,7 @@ LauncherChoice launcher_screen_show(struct SDL_Window *window,
     if (wide_view) *wide_view = L.wide_view;
     if (assault_auto) *assault_auto = L.assault_auto;
     if (hdr) *hdr = L.hdr;
+    if (weather) *weather = L.weather;
     if (integer_scale) *integer_scale = L.integer_scale ? 1 : 0;
     if (sharpen) *sharpen = L.sharpen ? 1 : 0;
     if (sharpen_level) *sharpen_level = L.sharpen_level;

@@ -37,8 +37,14 @@ static int frame_in_spec(const char *spec, int f) {
     return 0;
 }
 
+#if defined(__APPLE__)
+/* Darwin linkers require optional registration symbols to resolve.  The native
+ * lift always provides gen_register_all; gen_register_usable is not emitted. */
+extern void gen_register_all(void);
+#else
 extern void gen_register_all(void) __attribute__((weak));
 extern void gen_register_usable(void) __attribute__((weak));
+#endif
 
 static uint64_t fnv1a64(const void *data, size_t len, uint64_t h) {
     const uint8_t *p = (const uint8_t *)data;
@@ -112,6 +118,9 @@ int main(int argc, char **argv) {
             SR_LOG_ERROR("srrun: --native requires linked native glue");
             return 1;
         }
+#if defined(__APPLE__)
+        gen_register_all();
+#else
         const char *nreg = getenv("SR_NATIVE_REG");
         if (nreg && !strcmp(nreg, "usable") && gen_register_usable) {
             gen_register_usable();
@@ -120,6 +129,7 @@ int main(int argc, char **argv) {
         } else if (gen_register_usable) {
             gen_register_usable();
         }
+#endif
         if (sr_native_register) sr_native_register();
         recomp_native_set_entries(sr_native_boot, sr_native_nmi);
     }

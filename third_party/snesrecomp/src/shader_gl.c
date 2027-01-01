@@ -87,6 +87,7 @@ static SDL_Renderer *s_renderer = NULL;
 static bool s_available = false;
 static bool s_active = false;
 static bool s_hdr_enabled = false;
+static bool s_weather_enabled = false;
 static bool s_sharpen_enabled = false;
 static int s_sharpen_level = 0;
 static bool s_linear_filter = false;
@@ -144,8 +145,14 @@ static int s_npasses = 0;
 static GLuint s_blit_program = 0;
 static GLint s_blit_tex = -1;
 static GLint s_blit_hdr = -1;
+static GLint s_blit_weather = -1;
 static GLint s_blit_sharpen = -1;
 static GLint s_blit_texel = -1;
+static GLint s_blit_lamp_pos = -1;
+static GLint s_blit_lamp_on = -1;
+static GLint s_blit_logical = -1;
+static GLint s_blit_time = -1;
+static GLint s_blit_scroll = -1;
 static GLuint s_src_tex = 0;
 static int s_src_w = 0, s_src_h = 0;
 static uint8_t *s_convert_buf = NULL;
@@ -547,16 +554,109 @@ static const char *s_blit_vs =
     "  vUv = aUv;\n"
     "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
     "}\n";
+/* HDR grading skips human/Kitsune skin colors.  These are the exact SNES
+ * RGB555 values expanded to 8-bit: the shared human field-sprite skin tones
+ * from OBJ palette 0 ($522900, $8C5A29, $CEA56B) plus the human portrait
+ * palette's warm skin gradient ($291000..$D69439).  A small tolerance keeps
+ * skin protected under linear filtering without catching unrelated colors. */
 static const char *s_blit_fs =
     "#version 110\n"
     "uniform sampler2D uTex;\n"
     "uniform int uHdr;\n"
+    "uniform int uWeather;\n"
     "uniform vec2 uTexelSize;\n"
+    "uniform vec2 uLogicalSize;\n"
     "uniform float uSharpen;\n"
+    "uniform vec2 uLampPos;\n"
+    "uniform int uLampOn;\n"
+    "uniform float uTime;\n"
+    "uniform vec2 uScroll;\n"
     "varying vec2 vUv;\n"
+    "bool skinNear(vec3 c, vec3 k) {\n"
+    "  return abs(c.r - k.r) < 0.04 && abs(c.g - k.g) < 0.04 &&\n"
+    "         abs(c.b - k.b) < 0.04;\n"
+    "}\n"
+    "float hash11(float n) {\n"
+    "  n = fract(n * 0.1031);\n"
+    "  n *= n + 33.33;\n"
+    "  n *= n + n;\n"
+    "  return fract(n);\n"
+    "}\n"
+    "float rainLayer(vec2 p, float scrollY, float time, float spacing,\n"
+    "                float seed, float smin, float smax, float lmin,\n"
+    "                float lmax, float wind, float amt) {\n"
+    "  /* p.x is world-anchored; p.y stays screen-space so the vertical wrap\n"
+    "   * happens at the screen edges instead of popping mid-screen. */\n"
+    "  float cx = floor(p.x / spacing);\n"
+    "  float r1 = hash11(cx + seed * 17.0);\n"
+    "  float r2 = hash11(cx * 3.1 + seed * 29.0);\n"
+    "  float r3 = hash11(cx * 5.7 + seed * 43.0);\n"
+    "  float r4 = hash11(cx * 9.3 + seed * 61.0);\n"
+    "  float r5 = hash11(cx * 11.9 + seed * 83.0);\n"
+    "  float dropx = (cx + 0.28 + 0.44 * r1) * spacing;\n"
+    "  float speed = mix(smin, smax, r2);\n"
+    "  float len = mix(lmin, lmax, r3);\n"
+    "  float span = uLogicalSize.y + len * 2.0;\n"
+    "  float y = mod(r4 * span + time * speed - scrollY, span) - len;\n"
+    "  float slx = dropx + (p.y - y) * wind;\n"
+    "  if (abs(p.x - slx) > 0.62) return 0.0;\n"
+    "  if (p.y < y || p.y > y + len) return 0.0;\n"
+    "  float along = (p.y - y) / max(len, 0.001);\n"
+    "  float v = 0.45;\n"
+    "  if (along > 0.55) v = 0.72;\n"
+    "  if (along > 0.88) v = 1.0;\n"
+    "  return amt * v * (0.75 + 0.5 * r5);\n"
+    "}\n"
+    "float splash(vec2 p, float time, float cw, float chh) {\n"
+    "  vec2 cell = floor(p / vec2(cw, chh));\n"
+    "  float h1 = hash11(cell.x * 127.1 + cell.y * 311.7 + 7.0);\n"
+    "  float h2 = hash11(cell.x * 269.5 + cell.y * 183.3 + 8.7);\n"
+    "  float h3 = hash11(cell.x * 419.2 + cell.y * 371.9 + 10.1);\n"
+    "  float h4 = hash11(cell.x * 761.3 + cell.y * 211.7 + 12.3);\n"
+    "  float per = 0.75 + 0.55 * h1;\n"
+    "  float cyc = fract(time / per + h2);\n"
+    "  float dur = 0.17;\n"
+    "  if (cyc >= dur) return 0.0;\n"
+    "  float prog = cyc / dur;\n"
+    "  vec2 ctr = floor((cell + vec2(0.25 + 0.5 * h3, 0.25 + 0.5 * h4)) *\n"
+    "                   vec2(cw, chh)) + 0.5;\n"
+    "  vec2 d = abs(p - ctr);\n"
+    "  float dist = d.x + d.y * 2.0;\n"
+    "  float stage = floor(prog * 3.0);\n"
+    "  if (stage < 0.5) {\n"
+    "    if (dist <= 1.0) return 0.38;\n"
+    "  } else if (stage < 1.5) {\n"
+    "    if (dist <= 2.5 && dist > 1.5) return 0.27;\n"
+    "    if (dist <= 0.5) return 0.11;\n"
+    "  } else {\n"
+    "    if (dist <= 3.5 && dist > 2.5) return 0.15;\n"
+    "  }\n"
+    "  return 0.0;\n"
+    "}\n"
+    "float bayer4(vec2 p) {\n"
+    "  vec2 q = floor(p);\n"
+    "  float lo = mod(2.0 * mod(q.x, 2.0) + 3.0 * mod(q.y, 2.0), 4.0);\n"
+    "  float hi = mod(2.0 * mod(floor(q.x * 0.5), 2.0) + 3.0 * mod(floor(q.y * 0.5), 2.0), 4.0);\n"
+    "  return (4.0 * lo + hi + 0.5) / 16.0;\n"
+    "}\n"
+    "bool isHumanSkin(vec3 c) {\n"
+    "  return skinNear(c, vec3(0.321569, 0.160784, 0.000000)) ||\n"
+    "         skinNear(c, vec3(0.549020, 0.352941, 0.160784)) ||\n"
+    "         skinNear(c, vec3(0.807843, 0.647059, 0.419608)) ||\n"
+    "         skinNear(c, vec3(0.160784, 0.062745, 0.000000)) ||\n"
+    "         skinNear(c, vec3(0.290196, 0.094118, 0.000000)) ||\n"
+    "         skinNear(c, vec3(0.419608, 0.160784, 0.000000)) ||\n"
+    "         skinNear(c, vec3(0.482353, 0.223529, 0.000000)) ||\n"
+    "         skinNear(c, vec3(0.549020, 0.290196, 0.031373)) ||\n"
+    "         skinNear(c, vec3(0.611765, 0.321569, 0.062745)) ||\n"
+    "         skinNear(c, vec3(0.709804, 0.388235, 0.094118)) ||\n"
+    "         skinNear(c, vec3(0.776471, 0.482353, 0.129412)) ||\n"
+    "         skinNear(c, vec3(0.839216, 0.580392, 0.223529));\n"
+    "}\n"
     "void main() {\n"
     "  vec4 s = texture2D(uTex, vUv);\n"
     "  vec3 c = s.rgb;\n"
+    "  bool skin = isHumanSkin(c);\n"
     "  if (uSharpen > 0.001) {\n"
     "    vec3 n  = texture2D(uTex, vUv + vec2(0.0, uTexelSize.y)).rgb;\n"
     "    vec3 so = texture2D(uTex, vUv - vec2(0.0, uTexelSize.y)).rgb;\n"
@@ -565,11 +665,80 @@ static const char *s_blit_fs =
     "    vec3 blur = (n + so + e + w + c * 2.0) / 6.0;\n"
     "    c = clamp(c + (c - blur) * (uSharpen * 1.5), 0.0, 1.0);\n"
     "  }\n"
-    "  if (uHdr != 0) {\n"
+    "  if (uHdr != 0 && !skin) {\n"
     "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-    "    c = mix(vec3(l), c, 1.45);\n"
+    "    /* Moody cinematic grade: low saturation, deep blacks, cool teal-leaning\n"
+    "     * shadows, warm amber highlights and a subtle edge vignette. */\n"
+    "    c = mix(vec3(l), c, 1.10);\n"
     "    c = clamp(c, 0.0, 1.0);\n"
-    "    c = pow(c, vec3(1.18));\n"
+    "    c = pow(c, vec3(1.24));\n"
+    "    float shadow = 1.0 - clamp(l / 0.58, 0.0, 1.0);\n"
+    "    shadow *= shadow;\n"
+    "    float high = clamp((l - 0.44) / 0.56, 0.0, 1.0);\n"
+    "    high *= high;\n"
+    "    /* Fade the cool shadow tint out near pure black so blacks stay deep. */\n"
+    "    float tint = shadow * smoothstep(0.0, 0.12, l);\n"
+    "    c += vec3(-0.020, 0.010, 0.055) * tint;\n"
+    "    c += vec3(0.050, 0.016, -0.026) * high;\n"
+    "    c = clamp(c, 0.0, 1.0);\n"
+    "    float vig = 1.0 - 0.16 * smoothstep(0.35, 0.75, distance(vUv, vec2(0.5, 0.5)));\n"
+    "    c *= vig;\n"
+    "  }\n"
+    "  if (uWeather != 0) {\n"
+    "    /* Overcast rain ambience: dim and cool the scene first, then add the\n"
+    "     * warm street-lamp pools on top so the lamps pop with more contrast. */\n"
+    "    c *= vec3(0.80, 0.84, 0.92);\n"
+    "    if (!skin && uLampOn != 0) {\n"
+    "      /* Soft warm street-lamp light, quantised to the SNES pixel grid and\n"
+    "       * Bayer-dithered so it sits in the artwork's palette style.  The\n"
+    "       * detected lamp glass marks the source; the pool sits below it on\n"
+    "       * the sidewalk/asphalt and a small halo softens the lamp head. */\n"
+    "      vec2 lp = floor(vUv * uLogicalSize);\n"
+    "      vec2 luv = (lp + 0.5) / uLogicalSize;\n"
+    "      float aspect = uLogicalSize.x / uLogicalSize.y;\n"
+    "      vec2 lamp = uLampPos;\n"
+    "      vec2 ld = vec2((luv.x - lamp.x) * aspect, luv.y - lamp.y);\n"
+    "      vec2 poolc = vec2(lamp.x, lamp.y - 0.23);\n"
+    "      vec2 pd = vec2((luv.x - poolc.x) * aspect, luv.y - poolc.y);\n"
+    "      vec2 q = vec2(pd.x / 0.34, pd.y / 0.18);\n"
+    "      float pool = clamp(1.0 - length(q), 0.0, 1.0);\n"
+    "      pool *= pool;\n"
+    "      float halo = exp(-dot(ld, ld) * 240.0);\n"
+    "      float amt = pool * 0.36 + halo * 0.40;\n"
+    "      float t = clamp(amt / 0.76, 0.0, 1.0);\n"
+    "      /* Keep the light off the out-of-bounds black backdrop and keep it\n"
+    "       * proportional to the surface so dark textures stay visible. */\n"
+    "      t *= smoothstep(0.02, 0.10, max(s.r, max(s.g, s.b)));\n"
+    "      t = floor(t * 5.0 + bayer4(lp)) / 5.0;\n"
+    "      vec3 light = vec3(1.0, 0.82, 0.52) * (t * 0.76);\n"
+    "      c = 1.0 - (1.0 - c) * (1.0 - light);\n"
+    "      c = clamp(c, 0.0, 1.0);\n"
+    "    }\n"
+    "    /* Pixel-art rain overlay: slanted 1px streaks on the logical grid plus\n"
+    "     * tiny stepped ground splashes.  Anchored to world scroll (rain falls\n"
+    "     * through the scene rather than staying glued to the screen) and\n"
+    "     * screen-blended so the scene texture stays visible. */\n"
+    "    vec2 rp = floor(vec2(vUv.x, 1.0 - vUv.y) * uLogicalSize) + 0.5;\n"
+    "    vec2 world = rp + uScroll;\n"
+    "    float surf = smoothstep(0.02, 0.10, max(s.r, max(s.g, s.b)));\n"
+    "    if (surf > 0.001) {\n"
+    "      float streak = rainLayer(vec2(world.x, rp.y), uScroll.y, uTime,\n"
+    "                               6.0, 1.0, 130.0, 175.0,\n"
+    "                               3.0, 6.0, 0.15, 0.20);\n"
+    "      streak += rainLayer(vec2(world.x, rp.y), uScroll.y, uTime,\n"
+    "                          10.0, 2.0, 200.0, 275.0,\n"
+    "                          6.0, 10.0, 0.19, 0.28);\n"
+    "      streak += rainLayer(vec2(world.x, rp.y), uScroll.y, uTime,\n"
+    "                          17.0, 3.0, 290.0, 380.0,\n"
+    "                          10.0, 15.0, 0.23, 0.33);\n"
+    "      float spl = splash(world, uTime, 18.0, 14.0);\n"
+    "      streak = min(streak, 0.60) * surf;\n"
+    "      spl = min(spl, 0.40) * surf;\n"
+    "      vec3 rainLight = vec3(0.58, 0.72, 0.90) * streak +\n"
+    "                       vec3(0.72, 0.82, 0.96) * spl;\n"
+    "      c = 1.0 - (1.0 - c) * (1.0 - clamp(rainLight, vec3(0.0), vec3(1.0)));\n"
+    "      c = clamp(c, 0.0, 1.0);\n"
+    "    }\n"
     "  }\n"
     "  gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
@@ -600,8 +769,14 @@ static bool ensure_blit_program(char *error, size_t error_size) {
     s_blit_program = prog;
     s_blit_tex = p_glGetUniformLocation(prog, "uTex");
     s_blit_hdr = p_glGetUniformLocation(prog, "uHdr");
+    s_blit_weather = p_glGetUniformLocation(prog, "uWeather");
     s_blit_sharpen = p_glGetUniformLocation(prog, "uSharpen");
     s_blit_texel = p_glGetUniformLocation(prog, "uTexelSize");
+    s_blit_lamp_pos = p_glGetUniformLocation(prog, "uLampPos");
+    s_blit_lamp_on = p_glGetUniformLocation(prog, "uLampOn");
+    s_blit_logical = p_glGetUniformLocation(prog, "uLogicalSize");
+    s_blit_time = p_glGetUniformLocation(prog, "uTime");
+    s_blit_scroll = p_glGetUniformLocation(prog, "uScroll");
     return true;
 }
 
@@ -623,8 +798,14 @@ static void delete_gl_resources(void) {
         s_blit_program = 0;
         s_blit_tex = -1;
         s_blit_hdr = -1;
+        s_blit_weather = -1;
         s_blit_sharpen = -1;
         s_blit_texel = -1;
+        s_blit_lamp_pos = -1;
+        s_blit_lamp_on = -1;
+        s_blit_logical = -1;
+        s_blit_time = -1;
+        s_blit_scroll = -1;
     }
     if (s_src_tex && p_glDeleteTextures) { p_glDeleteTextures(1, &s_src_tex); s_src_tex = 0; }
     s_src_w = s_src_h = 0;
@@ -663,6 +844,7 @@ void shader_gl_shutdown(void) {
     s_available = false;
     s_active = false;
     s_hdr_enabled = false;
+    s_weather_enabled = false;
     s_sharpen_enabled = false;
     s_sharpen_level = 0;
     s_window = NULL;
@@ -672,6 +854,8 @@ void shader_gl_shutdown(void) {
 bool shader_gl_available(void) { return s_available; }
 bool shader_gl_hdr_enabled(void) { return s_hdr_enabled; }
 void shader_gl_set_hdr(bool enabled) { s_hdr_enabled = enabled; }
+bool shader_gl_weather_enabled(void) { return s_weather_enabled; }
+void shader_gl_set_weather(bool enabled) { s_weather_enabled = enabled; }
 void shader_gl_set_sharpen(bool enabled, int percent) {
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
@@ -688,7 +872,8 @@ void shader_gl_set_filter(bool linear) {
     }
 }
 bool shader_gl_active(void) {
-    return s_available && (s_hdr_enabled || s_sharpen_enabled ||
+    return s_available && (s_hdr_enabled || s_weather_enabled ||
+        s_sharpen_enabled ||
         (s_active && s_npasses > 0 && s_pass[0].program != 0));
 }
 
@@ -1105,9 +1290,55 @@ static void pass_output_size(const PassProgram *pp, int orig_w, int orig_h,
     *out_h = h;
 }
 
+/* Find the street lamp's warm glass in the logical framebuffer.  The lamp
+ * head is a bright cream color; scanning from the bottom of the screen picks
+ * the foreground street lamp ahead of lit building windows above it. */
+static bool find_street_lamp(const uint8_t *rgba, int w, int h,
+                             float *out_u, float *out_v) {
+    int seed_x = -1, seed_y = -1;
+    for (int y = 0; y < h && seed_x < 0; y++) {
+        const uint8_t *row = rgba + (size_t)y * (size_t)w * 4u;
+        for (int x = 0; x < w; x++) {
+            int r = row[x * 4 + 0];
+            int g = row[x * 4 + 1];
+            int b = row[x * 4 + 2];
+            if (abs(r - 247) <= 8 && abs(g - 239) <= 8 && abs(b - 189) <= 8) {
+                seed_x = x;
+                seed_y = y;
+                break;
+            }
+        }
+    }
+    if (seed_x < 0) return false;
+
+    int y0 = seed_y - 6; if (y0 < 0) y0 = 0;
+    int y1 = seed_y + 6; if (y1 >= h) y1 = h - 1;
+    int x0 = seed_x - 6; if (x0 < 0) x0 = 0;
+    int x1 = seed_x + 6; if (x1 >= w) x1 = w - 1;
+    int sx = 0, sy = 0, n = 0;
+    for (int y = y0; y <= y1; y++) {
+        const uint8_t *row = rgba + (size_t)y * (size_t)w * 4u;
+        for (int x = x0; x <= x1; x++) {
+            int r = row[x * 4 + 0];
+            int g = row[x * 4 + 1];
+            int b = row[x * 4 + 2];
+            if (abs(r - 247) <= 8 && abs(g - 239) <= 8 && abs(b - 189) <= 8) {
+                sx += x;
+                sy += y;
+                n++;
+            }
+        }
+    }
+    if (n < 2) return false;
+
+    *out_u = ((float)sx / (float)n + 0.5f) / (float)w;
+    *out_v = ((float)sy / (float)n + 0.5f) / (float)h;
+    return true;
+}
+
 bool shader_gl_render(const uint8_t *framebuffer, int fb_width,
                       int active_x, int active_y, int active_w, int active_h,
-                      const SDL_Rect *dest) {
+                      const SDL_Rect *dest, float scroll_x, float scroll_y) {
     if (!shader_gl_active() || !framebuffer || !s_window || !s_renderer ||
         !dest || dest->w <= 0 || dest->h <= 0)
         return false;
@@ -1166,6 +1397,12 @@ bool shader_gl_render(const uint8_t *framebuffer, int fb_width,
     bool ok = false;
     bool use_pipe = s_active && s_npasses > 0 && s_pass[0].program != 0;
     bool hdr = s_hdr_enabled;
+    bool weather = s_weather_enabled;
+    float lamp_u = 0.0f, lamp_v = 0.0f;
+    int lamp_on = 0;
+    if (weather && find_street_lamp(s_convert_buf, logical_w, logical_h,
+                                    &lamp_u, &lamp_v))
+        lamp_on = 1;
     if (ensure_src_texture(logical_w, logical_h)) {
         p_glActiveTexture(GL_TEXTURE0);
         p_glBindTexture(GL_TEXTURE_2D, s_src_tex);
@@ -1280,12 +1517,25 @@ bool shader_gl_render(const uint8_t *framebuffer, int fb_width,
             p_glUseProgram(s_blit_program);
             if (s_blit_tex >= 0) p_glUniform1i(s_blit_tex, 0);
             if (s_blit_hdr >= 0) p_glUniform1i(s_blit_hdr, hdr ? 1 : 0);
+            if (s_blit_weather >= 0)
+                p_glUniform1i(s_blit_weather, weather ? 1 : 0);
             if (s_blit_sharpen >= 0)
                 p_glUniform1f(s_blit_sharpen,
                               s_sharpen_enabled ? (float)s_sharpen_level / 100.0f : 0.0f);
             if (s_blit_texel >= 0 && final_w > 0 && final_h > 0)
                 p_glUniform2f(s_blit_texel, 1.0f / (float)final_w,
                               1.0f / (float)final_h);
+            if (s_blit_lamp_on >= 0)
+                p_glUniform1i(s_blit_lamp_on, lamp_on);
+            if (s_blit_lamp_pos >= 0)
+                p_glUniform2f(s_blit_lamp_pos, lamp_u, lamp_v);
+            if (s_blit_logical >= 0)
+                p_glUniform2f(s_blit_logical, (float)logical_w,
+                              (float)logical_h);
+            if (s_blit_time >= 0)
+                p_glUniform1f(s_blit_time, (float)s_frame_count / 60.0f);
+            if (s_blit_scroll >= 0)
+                p_glUniform2f(s_blit_scroll, scroll_x, scroll_y);
             p_glActiveTexture(GL_TEXTURE0);
             p_glBindTexture(GL_TEXTURE_2D, (GLuint)final_tex);
             GLint fm = final_is_pipe ? GL_LINEAR :
