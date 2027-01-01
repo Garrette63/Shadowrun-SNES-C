@@ -63,9 +63,10 @@ typedef enum VersionUpdateInstallState {
     VERSION_UPDATE_INSTALL_FAILED
 } VersionUpdateInstallState;
 
-/* Start downloading and staging the available update in a background thread.
- * The staged files are not applied until version_update_install_restart() is
- * called. Safe to call repeatedly; ignored while running or ready. */
+/* Start downloading, staging, and manifest-verifying the available update in a
+ * background thread. The staged files are not applied until
+ * version_update_install_restart() is called. Safe to call repeatedly; ignored
+ * while running or ready. */
 void version_update_install_start(void);
 
 /* Current self-update state. */
@@ -78,8 +79,9 @@ bool version_update_install_status(char *out, size_t out_size);
 void version_update_install_reset(void);
 
 /* Once READY, launch the detached updater that waits for this process to exit,
- * replaces only program files (never saves/config/extracted data), and
- * restarts the game. Returns true when the updater was launched. */
+ * backs up and replaces only program files (never saves/config/extracted data),
+ * re-verifies the installed files against the update manifest, rolls back on
+ * failure, and restarts the game. Returns true when the updater was launched. */
 bool version_update_install_restart(void);
 
 #ifdef __cplusplus

@@ -110,13 +110,18 @@ verification/publish checklist are documented in
   build version; when a successful check confirms the build is current,
   **UP TO DATE** appears in the same spot. Clicking the update link opens a
   small dialog offering **RELEASE PAGE** (opens the release in the default
-  browser) or **UPDATE NOW** (downloads the matching Linux, Windows, or macOS
-  package,
-  replaces only program files, and restarts the game; `saves/`,
-  `smk_config.ini`, `extracted_data/`, and the ROM are left untouched). In a
-  source checkout, **UPDATE NOW** replaces only the built executable. Offline
-  or failed checks show only the build version, and `SMK_NO_UPDATE_CHECK=1`
-  disables the check.
+  browser) or **UPDATE NOW**. UPDATE NOW prefers a delta update package for the
+  current platform and version when the release provides one, so only changed
+  or new files are downloaded and replaced; otherwise it downloads the full
+  package. Release packages include a `.sr-update-manifest` of SHA-256 hashes;
+  the updater verifies the staged files and unchanged local files before
+  quitting, then re-verifies the complete installation after copying and
+  automatically rolls back if anything is missing or does not match. Either
+  way it replaces only program files and restarts the game; `saves/`,
+  `smk_config.ini`, `extracted_data/`, `savestates/`, logs, and ROMs are left
+  untouched. In a source checkout, **UPDATE NOW** replaces only the built
+  executable. Offline or failed checks show only the build version, and
+  `SMK_NO_UPDATE_CHECK=1` disables the check.
   Moving and animated field sprites are rounded to the nearest displayed pixel
   during scrolling so diagonal/subpixel movement does not alternate by 1px
   against the floor (idle sprites still follow the background scroll exactly).

@@ -11,6 +11,7 @@ verification, cross-compile, packaging, and checksum step is automated by
 | Linux x86_64 | `shadowrun-native-linux-x86_64.tar.gz` | Bundles `srrun_native`, `libSDL2-2.0.so.0`, launcher/shortcut scripts, shaders, enhanced assets, licenses, README |
 | Windows x86_64 | `shadowrun-native-windows-x86_64.zip` | Self-contained `srrun_native.exe` with SDL2 linked statically; includes Windows shortcut scripts, shaders, enhanced assets, licenses, README |
 | macOS universal | `shadowrun-native-macos-universal.zip` | Intel x86_64 + Apple Silicon arm64; macOS 11+; SDL2 linked statically; includes `play_native.command`, `README-macOS.txt`, shaders, enhanced assets, licenses, README |
+| Delta updates | `shadowrun-native-<platform>-delta-<prev>-to-<version>.<ext>` | Optional changed-files-only packages built from the previous release tag; launcher UPDATE NOW prefers them when the local version matches, otherwise falls back to the full package |
 | Checksums | `SHA256SUMS.txt` | SHA-256 of every archive; published with the release |
 
 The GitHub release itself is created by `.github/workflows/publish-release.yml`
@@ -70,11 +71,16 @@ What the script does:
      - SDL2 builds are cached under `work/build/macos/` between releases.
      - `tools/zig_compiler_rt.py` finds Zig's target-specific compiler-rt
        archive in its cache for the direct `rust-lld` link.
-3. Writes `release-assets/shadowrun-native-{linux-x86_64.tar.gz, windows-x86_64.zip, macos-universal.zip}`
+3. Writes a `.sr-update-manifest` SHA-256 file list into each staged package,
+   then creates `release-assets/shadowrun-native-{linux-x86_64.tar.gz, windows-x86_64.zip, macos-universal.zip}`
    and regenerates `release-assets/SHA256SUMS.txt`.
-4. Runs package checks: archive integrity, Windows/Mac executable `file`
-   checks, checksum verification, and a headless smoke run of the packaged
-   Linux binary against the ROM.
+4. Builds delta update packages from the previous release tag when its assets
+   are available in git: each delta contains only files that changed or are new
+   (plus the executable, the new `.sr-update-manifest`, and a
+   `.sr-update-removes` list for deleted files).
+5. Runs package checks: archive integrity (including deltas), manifest presence,
+   Windows/Mac executable `file` checks, checksum verification, and a headless
+   smoke run of the packaged Linux binary against the ROM.
 
 Useful variants while debugging:
 
@@ -83,10 +89,48 @@ Useful variants while debugging:
 bash tools/release_native.sh v1.0.31 --skip-verify
 # Only re-package Linux (skip cross builds)
 bash tools/release_native.sh v1.0.31 --skip-verify --skip-windows --skip-macos
+# Skip delta packages
+bash tools/release_native.sh v1.0.31 --skip-deltas
 # Rebuild just one platform
 VERSION=v1.0.31 bash tools/build_windows_native.sh
 VERSION=v1.0.31 bash tools/build_macos_native.sh
 ```
+
+## Delta update packages
+
+For each platform, `tools/release_native.sh` extracts the previous release's
+full package from `git show <prev-tag>:release-assets/<archive>` and compares it
+with the newly staged package. Files whose contents or executable bit differ,
+new files, and the platform executable are copied into a delta staging tree;
+removed files are listed in `.sr-update-removes`. The delta is archived with the
+same format as the full package:
+
+```text
+shadowrun-native-linux-x86_64-delta-v1.0.31-to-v1.0.32.tar.gz
+shadowrun-native-windows-x86_64-delta-v1.0.31-to-v1.0.32.zip
+shadowrun-native-macos-universal-delta-v1.0.31-to-v1.0.32.zip
+```
+
+Each package (full or delta) contains a `.sr-update-manifest` listing the
+SHA-256 hash of every program/content file; saves, `smk_config.ini`,
+`extracted_data/`, `savestates/`, logs, ROMs, and updater control files are
+excluded. `tools/make_update_manifest.py` writes it during release staging.
+
+At update time, `version_update.c` looks for the delta asset matching the
+running build version and the latest release version in the GitHub release JSON
+before falling back to the full package. Before quitting, the updater checks the
+staged delta files and every unchanged file in the existing installation
+against the new manifest. The detached update script then backs up files to be
+replaced or removed, applies the update, and re-verifies the complete installed
+tree after copying. If any file is missing or mismatched, the script restores
+the backups (and removes newly added files) so the old installation remains
+intact. Player files (`saves/`, `smk_config.ini`, `extracted_data/`, `savestates/`,
+`shadowrun.log`, and ROMs) are validated as forbidden paths in manifests and
+removal lists, stripped defensively from staged content, and skipped during
+copy/rollback, so they are never overwritten or deleted. Delta support only
+benefits clients whose updater already contains this logic: older clients will
+continue to download the full package, and a version with no matching delta
+falls back to the full package automatically.
 
 ## Version bumps
 

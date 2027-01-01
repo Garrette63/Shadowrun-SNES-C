@@ -12,6 +12,7 @@
 #include "snesrecomp/version_update.h"
 #include "snesrecomp/platform.h"
 #include "snesrecomp/log.h"
+#include "snesrecomp/sha256.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -49,15 +50,22 @@
 #define SR_UPDATE_URL_LEN 512
 #define SR_UPDATE_PATH_MAX 4096
 #define SR_UPDATE_STATUS_LEN 192
+#define SR_UPDATE_MANIFEST ".sr-update-manifest"
+#define SR_UPDATE_REMOVES ".sr-update-removes"
+#define SR_UPDATE_MANIFEST_MAX_ENTRIES 100000
 
 #if defined(_WIN32)
 #define SR_UPDATE_ASSET_NAME "shadowrun-native-windows-x86_64.zip"
+#define SR_UPDATE_DELTA_FMT "shadowrun-native-windows-x86_64-delta-%s-to-%s.zip"
 #elif defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
 #define SR_UPDATE_ASSET_NAME "shadowrun-native-linux-x86_64.tar.gz"
+#define SR_UPDATE_DELTA_FMT "shadowrun-native-linux-x86_64-delta-%s-to-%s.tar.gz"
 #elif defined(__APPLE__)
 #define SR_UPDATE_ASSET_NAME "shadowrun-native-macos-universal.zip"
+#define SR_UPDATE_DELTA_FMT "shadowrun-native-macos-universal-delta-%s-to-%s.zip"
 #else
 #define SR_UPDATE_ASSET_NAME ""
+#define SR_UPDATE_DELTA_FMT ""
 #endif
 
 /* Check state: 0 = not started, 1 = running, 2 = finished. */
@@ -68,6 +76,7 @@ static bool s_up_to_date;
 static char s_latest[SR_UPDATE_VERSION_LEN];
 static char s_url[SR_UPDATE_URL_LEN];
 static char s_asset_url[SR_UPDATE_URL_LEN];
+static bool s_asset_is_delta;
 
 /* Self-update state, protected by s_lock. */
 static int s_install_state;
@@ -222,6 +231,7 @@ static int SDLCALL update_check_thread(void *unused) {
     char asset[SR_UPDATE_URL_LEN] = {0};
     bool available = false;
     bool up_to_date = false;
+    bool asset_is_delta = false;
     if (body && fetch_latest_release(body, SR_UPDATE_BODY_MAX)) {
         if (json_string(body, "tag_name", latest, sizeof(latest)) &&
             json_string(body, "html_url", url, sizeof(url))) {
@@ -231,12 +241,21 @@ static int SDLCALL update_check_thread(void *unused) {
                 available = true;
             else
                 up_to_date = true;
-            if (available)
-                find_asset_url(body, SR_UPDATE_ASSET_NAME, asset,
-                               sizeof(asset));
-            SR_LOG_INFO("update: build=%s latest=%s %s (%s)%s%s", local,
+            if (available) {
+                char delta_name[256] = {0};
+                if (SR_UPDATE_DELTA_FMT[0] &&
+                    snprintf(delta_name, sizeof(delta_name),
+                             SR_UPDATE_DELTA_FMT, local, latest) > 0 &&
+                    find_asset_url(body, delta_name, asset, sizeof(asset)))
+                    asset_is_delta = true;
+                if (!asset[0])
+                    find_asset_url(body, SR_UPDATE_ASSET_NAME, asset,
+                                   sizeof(asset));
+            }
+            SR_LOG_INFO("update: build=%s latest=%s %s (%s)%s%s%s", local,
                         latest, available ? "update available" : "up to date",
-                        url, asset[0] ? " asset=" : "", asset);
+                        url, asset[0] ? " asset=" : "", asset,
+                        asset_is_delta ? " [delta]" : "");
         }
     }
     free(body);
@@ -246,6 +265,7 @@ static int SDLCALL update_check_thread(void *unused) {
         snprintf(s_latest, sizeof(s_latest), "%s", latest);
         snprintf(s_url, sizeof(s_url), "%s", url);
         snprintf(s_asset_url, sizeof(s_asset_url), "%s", asset);
+        s_asset_is_delta = asset_is_delta;
     } else if (up_to_date) {
         s_up_to_date = true;
     }
@@ -604,6 +624,281 @@ static bool find_package_root(const char *stage, const char *exe_name,
 #endif
 }
 
+static bool ascii_eq_nocase(const char *a, const char *b, size_t n) {
+    if (!a || !b) return false;
+    for (size_t i = 0; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i]))
+            return false;
+    }
+    return true;
+}
+
+static size_t rel_first_component_len(const char *rel) {
+    if (!rel) return 0;
+    size_t n = 0;
+    while (rel[n] && rel[n] != '/' && rel[n] != '\\') n++;
+    return n;
+}
+
+static bool rel_first_component_is(const char *rel, const char *name) {
+    if (!rel || !name) return false;
+    size_t n = rel_first_component_len(rel);
+    return strlen(name) == n && ascii_eq_nocase(rel, name, n);
+}
+
+static bool rel_first_component_starts_with(const char *rel,
+                                            const char *prefix) {
+    if (!rel || !prefix) return false;
+    size_t plen = strlen(prefix);
+    size_t n = rel_first_component_len(rel);
+    return n >= plen && ascii_eq_nocase(rel, prefix, plen);
+}
+
+static bool rel_is_update_control(const char *rel) {
+    return rel_first_component_starts_with(rel, ".sr-update-");
+}
+
+/* Player state that the updater must never verify, overwrite, or remove. */
+static bool rel_is_user_protected(const char *rel) {
+    static const char *const names[] = {
+        "saves", "extracted_data", "savestates", "smk_config.ini",
+        "shadowrun (usa).sfc", "shadowrun.log", NULL
+    };
+    for (int i = 0; names[i]; i++) {
+        if (rel_first_component_is(rel, names[i])) return true;
+    }
+    size_t n = rel_first_component_len(rel);
+    if (n >= 4) {
+        const char *suffix = rel + n - 4;
+        if (ascii_eq_nocase(suffix, ".sfc", 4) ||
+            ascii_eq_nocase(suffix, ".smc", 4))
+            return true;
+    }
+    return false;
+}
+
+/* Reject absolute paths, drive letters, traversal, and empty path segments. */
+static bool rel_is_safe(const char *rel) {
+    if (!rel || !*rel) return false;
+    if (rel[0] == '/' || rel[0] == '\\') return false;
+    if (strlen(rel) >= SR_UPDATE_PATH_MAX) return false;
+    const char *p = rel;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != '/' && *p != '\\') {
+            if (*p == ':') return false;
+            p++;
+        }
+        size_t n = (size_t)(p - seg);
+        if (n == 0) return false;
+        if (n == 1 && seg[0] == '.') return false;
+        if (n == 2 && seg[0] == '.' && seg[1] == '.') return false;
+        if (*p) {
+            p++;
+            if (!*p) return false;
+        }
+    }
+    return true;
+}
+
+static bool join_rel_path(const char *base, const char *rel,
+                          char *out, size_t out_size) {
+    if (!base || !rel || !out || out_size == 0) return false;
+    size_t used = strlen(base);
+    if (used + 2 >= out_size) return false;
+    memcpy(out, base, used);
+    if (used > 0 && out[used - 1] != '/' && out[used - 1] != '\\')
+        out[used++] = SR_PATH_SEP;
+    for (const char *p = rel; *p; p++) {
+        if (used + 2 >= out_size) return false;
+        char c = *p;
+        if (c == '/' || c == '\\') c = SR_PATH_SEP;
+        out[used++] = c;
+    }
+    out[used] = '\0';
+    return true;
+}
+
+static bool path_is_regular_file(const char *path) {
+    if (!path || !*path) return false;
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void verify_fail(char *why, size_t why_size, bool is_delta,
+                        const char *reason, const char *rel) {
+    if (rel && *rel)
+        SR_LOG_ERROR("update: sanity check failed: %s (%s)", reason, rel);
+    else
+        SR_LOG_ERROR("update: sanity check failed: %s", reason);
+    if (why && why_size) {
+        snprintf(why, why_size, "%s", is_delta
+                 ? "DELTA UPDATE FAILED SANITY CHECK. NOTHING WAS CHANGED."
+                 : "UPDATE FAILED SANITY CHECK. NOTHING WAS CHANGED.");
+    }
+}
+
+/* Verify the update before the running game exits.  For a delta, every new
+ * file must match the manifest from the staged package and every unchanged
+ * file must already match it in the target directory.  For a full package,
+ * every file must match in the staged package.  No target file is modified. */
+static bool verify_update_preflight(const char *root, const char *target,
+                                    const char *exe_name, bool package_mode,
+                                    bool is_delta, char *why,
+                                    size_t why_size) {
+    if (why && why_size) why[0] = '\0';
+    char manifest_path[SR_UPDATE_PATH_MAX];
+    if (!join_rel_path(root, SR_UPDATE_MANIFEST, manifest_path,
+                       sizeof(manifest_path)) ||
+        !path_is_regular_file(manifest_path)) {
+        verify_fail(why, why_size, is_delta,
+                    "package is missing .sr-update-manifest", NULL);
+        return false;
+    }
+    FILE *mf = fopen(manifest_path, "rb");
+    if (!mf) {
+        verify_fail(why, why_size, is_delta, "could not open manifest", NULL);
+        return false;
+    }
+    bool ok = true;
+    int entries = 0;
+    bool has_exe = false;
+    char line[8192];
+    while (ok && fgets(line, sizeof(line), mf)) {
+        size_t len = strlen(line);
+        if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+            verify_fail(why, why_size, is_delta,
+                        "manifest line is too long", NULL);
+            ok = false;
+            break;
+        }
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (len == 0) continue;
+        if (len < 67 || line[64] != ' ' || line[65] != ' ') {
+            verify_fail(why, why_size, is_delta,
+                        "malformed manifest entry", NULL);
+            ok = false;
+            break;
+        }
+        bool hex_ok = true;
+        for (int i = 0; i < 64; i++) {
+            if (!isxdigit((unsigned char)line[i])) {
+                hex_ok = false;
+                break;
+            }
+        }
+        if (!hex_ok) {
+            verify_fail(why, why_size, is_delta,
+                        "invalid manifest hash", NULL);
+            ok = false;
+            break;
+        }
+        char want[65];
+        memcpy(want, line, 64);
+        want[64] = '\0';
+        const char *rel = line + 66;
+        if (!rel_is_safe(rel) || rel_is_user_protected(rel) ||
+            rel_is_update_control(rel)) {
+            verify_fail(why, why_size, is_delta,
+                        "unsafe or protected path in manifest", rel);
+            ok = false;
+            break;
+        }
+        if (++entries > SR_UPDATE_MANIFEST_MAX_ENTRIES) {
+            verify_fail(why, why_size, is_delta,
+                        "manifest has too many entries", NULL);
+            ok = false;
+            break;
+        }
+        if (path_same(rel, exe_name)) has_exe = true;
+        bool check_this = package_mode || path_same(rel, exe_name);
+        if (!check_this) continue;
+        char staged_path[SR_UPDATE_PATH_MAX];
+        char target_path[SR_UPDATE_PATH_MAX];
+        if (!join_rel_path(root, rel, staged_path, sizeof(staged_path)) ||
+            !join_rel_path(target, rel, target_path, sizeof(target_path))) {
+            verify_fail(why, why_size, is_delta, "path is too long", rel);
+            ok = false;
+            break;
+        }
+        const char *source = NULL;
+        if (path_is_regular_file(staged_path))
+            source = staged_path;
+        else if (package_mode && path_is_regular_file(target_path))
+            source = target_path;
+        if (!source) {
+            verify_fail(why, why_size, is_delta,
+                        "required file is missing", rel);
+            ok = false;
+            break;
+        }
+        char got[65];
+        if (!sr_sha256_file(source, got)) {
+            verify_fail(why, why_size, is_delta,
+                        "could not hash file", rel);
+            ok = false;
+            break;
+        }
+        if (strcasecmp(got, want) != 0) {
+            verify_fail(why, why_size, is_delta,
+                        "file hash does not match manifest", rel);
+            ok = false;
+            break;
+        }
+    }
+    if (ok && ferror(mf)) {
+        verify_fail(why, why_size, is_delta, "manifest read error", NULL);
+        ok = false;
+    }
+    fclose(mf);
+    if (ok && entries == 0) {
+        verify_fail(why, why_size, is_delta, "manifest is empty", NULL);
+        ok = false;
+    }
+    if (ok && !has_exe) {
+        verify_fail(why, why_size, is_delta,
+                    "manifest does not list the game executable", NULL);
+        ok = false;
+    }
+    if (ok && package_mode) {
+        char removes_path[SR_UPDATE_PATH_MAX];
+        if (join_rel_path(root, SR_UPDATE_REMOVES, removes_path,
+                          sizeof(removes_path)) &&
+            path_is_regular_file(removes_path)) {
+            FILE *rf = fopen(removes_path, "rb");
+            if (!rf) {
+                verify_fail(why, why_size, is_delta,
+                            "could not open removal list", NULL);
+                return false;
+            }
+            char rline[SR_UPDATE_PATH_MAX];
+            while (ok && fgets(rline, sizeof(rline), rf)) {
+                size_t len = strlen(rline);
+                while (len > 0 &&
+                       (rline[len - 1] == '\n' || rline[len - 1] == '\r'))
+                    rline[--len] = '\0';
+                if (len == 0) continue;
+                if (!rel_is_safe(rline) || rel_is_user_protected(rline) ||
+                    rel_is_update_control(rline)) {
+                    verify_fail(why, why_size, is_delta,
+                                "unsafe or protected path in removal list",
+                                rline);
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && ferror(rf)) {
+                verify_fail(why, why_size, is_delta,
+                            "removal list read error", NULL);
+                ok = false;
+            }
+            fclose(rf);
+        }
+    }
+    return ok;
+}
+
 static void remove_temp_dir(const char *dir) {
     if (!dir || !*dir) return;
 #ifdef _WIN32
@@ -642,29 +937,183 @@ static bool write_update_script_posix(const char *script_path, const char *tmp,
     fprintf(f, "GAME=%s\n", qgame);
     fprintf(f, "EXE=%s\n", qexe);
     fprintf(f, "MODE=%s\n", package_mode ? "'package'" : "'binary'");
-    fprintf(f,
-            "i=0\n"
-            "while kill -0 \"$PID\" 2>/dev/null; do\n"
-            "    i=$((i+1))\n"
-            "    [ \"$i\" -ge 1200 ] && exit 1\n"
-            "    sleep 0.1\n"
-            "done\n"
-            "rm -rf \"$SRC/saves\" \"$SRC/smk_config.ini\" "
-            "\"$SRC/extracted_data\" \"$SRC/savestates\" "
-            "\"$SRC/Shadowrun (USA).sfc\" 2>/dev/null\n"
-            "if [ \"$MODE\" = \"package\" ]; then\n"
-            "    cp -a \"$SRC\"/. \"$TARGET\"/ || exit 1\n"
-            "else\n"
-            "    cp -p \"$SRC/$EXE\" \"$TARGET/$EXE\" || exit 1\n"
-            "    chmod 755 \"$TARGET/$EXE\" 2>/dev/null\n"
-            "fi\n"
-            "rm -rf \"$TMP\" 2>/dev/null\n"
-            "cd \"$GAME\" 2>/dev/null || cd \"$TARGET\" 2>/dev/null || exit 1\n"
-            "if [ \"$MODE\" = \"package\" ] && "
-            "[ -x \"$TARGET/play_native.sh\" ]; then\n"
-            "    exec \"$TARGET/play_native.sh\"\n"
-            "fi\n"
-            "exec \"$TARGET/$EXE\" --frames 0 --native\n");
+    fputs(
+        "i=0\n"
+        "while kill -0 \"$PID\" 2>/dev/null; do\n"
+        "    i=$((i+1))\n"
+        "    [ \"$i\" -ge 1200 ] && exit 1\n"
+        "    sleep 0.1\n"
+        "done\n"
+        "hash_file() {\n"
+        "    if command -v sha256sum >/dev/null 2>&1; then\n"
+        "        sha256sum \"$1\" 2>/dev/null | cut -d' ' -f1\n"
+        "    elif command -v shasum >/dev/null 2>&1; then\n"
+        "        shasum -a 256 \"$1\" 2>/dev/null | cut -d' ' -f1\n"
+        "    else\n"
+        "        return 1\n"
+        "    fi\n"
+        "}\n"
+        "is_protected() {\n"
+        "    lc=$(printf '%s' \"$1\" | tr '[:upper:]' '[:lower:]')\n"
+        "    case \"$lc\" in\n"
+        "        saves|saves/*|extracted_data|extracted_data/*|"
+        "savestates|savestates/*|smk_config.ini|"
+        "'shadowrun (usa).sfc'|shadowrun.log|*.sfc|*.smc) "
+        "return 0 ;;\n"
+        "    esac\n"
+        "    return 1\n"
+        "}\n"
+        "is_control() {\n"
+        "    case \"$1\" in\n"
+        "        .sr-update-*) return 0 ;;\n"
+        "    esac\n"
+        "    return 1\n"
+        "}\n"
+        "safe_rel() {\n"
+        "    case \"$1\" in ''|/*|*:*) return 1 ;; esac\n"
+        "    case \"$1\" in */) return 1 ;; esac\n"
+        "    case \"/$1/\" in *\"/../\"*|*\"/./\"*|*\"//\"*) return 1 ;; esac\n"
+        "    return 0\n"
+        "}\n"
+        "verify_manifest() {\n"
+        "    manifest=\"$TARGET/.sr-update-manifest\"\n"
+        "    [ -f \"$manifest\" ] || return 1\n"
+        "    seen=0\n"
+        "    while IFS= read -r line || [ -n \"$line\" ]; do\n"
+        "        [ -n \"$line\" ] || continue\n"
+        "        [ \"${#line}\" -ge 67 ] || return 1\n"
+        "        [ \"$(printf '%s' \"$line\" | cut -b65-66)\" = \"  \" ] "
+        "|| return 1\n"
+        "        want=$(printf '%s' \"$line\" | cut -b1-64)\n"
+        "        rel=$(printf '%s' \"$line\" | cut -b67-)\n"
+        "        safe_rel \"$rel\" || return 1\n"
+        "        is_protected \"$rel\" && return 1\n"
+        "        is_control \"$rel\" && return 1\n"
+        "        [ -f \"$TARGET/$rel\" ] || return 1\n"
+        "        got=$(hash_file \"$TARGET/$rel\") || return 1\n"
+        "        [ \"$got\" = \"$want\" ] || return 1\n"
+        "        seen=$((seen+1))\n"
+        "    done < \"$manifest\"\n"
+        "    [ \"$seen\" -gt 0 ]\n"
+        "}\n"
+        "verify_binary() {\n"
+        "    manifest=\"$SRC/.sr-update-manifest\"\n"
+        "    [ -f \"$manifest\" ] || return 1\n"
+        "    [ -f \"$TARGET/$EXE\" ] || return 1\n"
+        "    got=$(hash_file \"$TARGET/$EXE\") || return 1\n"
+        "    while IFS= read -r line || [ -n \"$line\" ]; do\n"
+        "        [ -n \"$line\" ] || continue\n"
+        "        [ \"${#line}\" -ge 67 ] || continue\n"
+        "        want=$(printf '%s' \"$line\" | cut -b1-64)\n"
+        "        rel=$(printf '%s' \"$line\" | cut -b67-)\n"
+        "        if [ \"$rel\" = \"$EXE\" ]; then\n"
+        "            [ \"$got\" = \"$want\" ]\n"
+        "            return $?\n"
+        "        fi\n"
+        "    done < \"$manifest\"\n"
+        "    return 1\n"
+        "}\n"
+        "prepare_rel() {\n"
+        "    rel=\"$1\"\n"
+        "    safe_rel \"$rel\" || return 1\n"
+        "    is_protected \"$rel\" && return 1\n"
+        "    if [ -e \"$TARGET/$rel\" ]; then\n"
+        "        bak=\"$BACKUP/$rel\"\n"
+        "        mkdir -p \"$(dirname \"$bak\")\" || return 1\n"
+        "        cp -p \"$TARGET/$rel\" \"$bak\" || return 1\n"
+        "    else\n"
+        "        printf '%s\\n' \"$rel\" >> \"$ADDED\" || return 1\n"
+        "    fi\n"
+        "    return 0\n"
+        "}\n"
+        "rollback() {\n"
+        "    if [ -f \"$ADDED\" ]; then\n"
+        "        while IFS= read -r rel; do\n"
+        "            safe_rel \"$rel\" || continue\n"
+        "            is_protected \"$rel\" && continue\n"
+        "            rm -f \"$TARGET/$rel\" 2>/dev/null\n"
+        "        done < \"$ADDED\"\n"
+        "    fi\n"
+        "    if [ -d \"$BACKUP\" ]; then\n"
+        "        (cd \"$BACKUP\" && find . -type f -print) | "
+        "while IFS= read -r entry; do\n"
+        "            rel=${entry#./}\n"
+        "            safe_rel \"$rel\" || continue\n"
+        "            is_protected \"$rel\" && continue\n"
+        "            mkdir -p \"$TARGET/$(dirname \"$rel\")\" "
+        "2>/dev/null || continue\n"
+        "            cp -p \"$BACKUP/$rel\" \"$TARGET/$rel\" "
+        "2>/dev/null || true\n"
+        "        done\n"
+        "    fi\n"
+        "}\n"
+        "restart_game() {\n"
+        "    cd \"$GAME\" 2>/dev/null || cd \"$TARGET\" 2>/dev/null || exit 1\n"
+        "    if [ \"$MODE\" = \"package\" ] && "
+        "[ -x \"$TARGET/play_native.sh\" ]; then\n"
+        "        exec \"$TARGET/play_native.sh\"\n"
+        "    fi\n"
+        "    exec \"$TARGET/$EXE\" --frames 0 --native\n"
+        "}\n"
+        "abort_update() {\n"
+        "    rollback\n"
+        "    rm -rf \"$TMP\" 2>/dev/null\n"
+        "    restart_game\n"
+        "}\n"
+        "rm -rf \"$SRC/saves\" \"$SRC/smk_config.ini\" \"$SRC/extracted_data\" "
+        "\"$SRC/savestates\" \"$SRC/Shadowrun (USA).sfc\" "
+        "\"$SRC/shadowrun.log\" 2>/dev/null\n"
+        "rm -f \"$SRC\"/*.sfc \"$SRC\"/*.smc 2>/dev/null\n"
+        "BACKUP=\"$TMP/backup\"\n"
+        "ADDED=\"$TMP/added.txt\"\n"
+        "mkdir -p \"$BACKUP\" || exit 1\n"
+        ": > \"$ADDED\" || exit 1\n"
+        "if [ \"$MODE\" = \"package\" ]; then\n"
+        "    (cd \"$SRC\" && find . -type f -print) > \"$TMP/src-files.txt\" "
+        "|| abort_update\n"
+        "    while IFS= read -r entry; do\n"
+        "        rel=${entry#./}\n"
+        "        case \"$rel\" in .sr-update-removes) continue ;; esac\n"
+        "        prepare_rel \"$rel\" || abort_update\n"
+        "    done < \"$TMP/src-files.txt\"\n"
+        "    if [ -f \"$SRC/.sr-update-removes\" ]; then\n"
+        "        while IFS= read -r rel; do\n"
+        "            [ -n \"$rel\" ] || continue\n"
+        "            safe_rel \"$rel\" || continue\n"
+        "            is_protected \"$rel\" && continue\n"
+        "            is_control \"$rel\" && continue\n"
+        "            if [ -e \"$TARGET/$rel\" ]; then\n"
+        "                prepare_rel \"$rel\" || abort_update\n"
+        "                rm -f \"$TARGET/$rel\" 2>/dev/null\n"
+        "            fi\n"
+        "        done < \"$SRC/.sr-update-removes\"\n"
+        "    fi\n"
+        "else\n"
+        "    prepare_rel \"$EXE\" || abort_update\n"
+        "fi\n"
+        "rm -f \"$SRC/.sr-update-removes\" 2>/dev/null\n"
+        "FAILED=0\n"
+        "if [ \"$MODE\" = \"package\" ]; then\n"
+        "    cp -a \"$SRC\"/. \"$TARGET\"/ || FAILED=1\n"
+        "else\n"
+        "    cp -p \"$SRC/$EXE\" \"$TARGET/$EXE\" || FAILED=1\n"
+        "    [ \"$FAILED\" -eq 0 ] && chmod 755 \"$TARGET/$EXE\" "
+        "2>/dev/null\n"
+        "fi\n"
+        "if [ \"$FAILED\" -eq 0 ]; then\n"
+        "    if [ \"$MODE\" = \"package\" ]; then\n"
+        "        verify_manifest || FAILED=1\n"
+        "    else\n"
+        "        verify_binary || FAILED=1\n"
+        "    fi\n"
+        "fi\n"
+        "if [ \"$FAILED\" -ne 0 ]; then\n"
+        "    rollback\n"
+        "    rm -rf \"$TMP\" 2>/dev/null\n"
+        "    restart_game\n"
+        "fi\n"
+        "rm -rf \"$TMP\" 2>/dev/null\n"
+        "restart_game\n", f);
     fclose(f);
     return true;
 }
@@ -694,49 +1143,230 @@ static bool write_update_script_win(const char *script_path, const char *tmp,
     fprintf(f, "$game = %s\n", qgame);
     fprintf(f, "$exeName = %s\n", qexe);
     fprintf(f, "$mode = '%s'\n", package_mode ? "package" : "binary");
-    fprintf(f,
-            "$deadline = (Get-Date).AddSeconds(120)\n"
-            "while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {\n"
-            "    if ((Get-Date) -gt $deadline) { exit 1 }\n"
-            "    Start-Sleep -Milliseconds 100\n"
-            "}\n"
-            "foreach ($p in @('saves','smk_config.ini','extracted_data',"
-            "'savestates','Shadowrun (USA).sfc')) {\n"
-            "    $rp = Join-Path $src $p\n"
-            "    if (Test-Path -LiteralPath $rp) {\n"
-            "        Remove-Item -LiteralPath $rp -Recurse -Force "
-            "-ErrorAction SilentlyContinue\n"
-            "    }\n"
-            "}\n"
-            "$ok = $false\n"
-            "for ($try = 0; $try -lt 20 -and -not $ok; $try++) {\n"
-            "    try {\n"
-            "        if ($mode -eq 'package') {\n"
-            "            Copy-Item -Path (Join-Path $src '*') "
-            "-Destination $target -Recurse -Force -ErrorAction Stop\n"
-            "        } else {\n"
-            "            Copy-Item -LiteralPath (Join-Path $src $exeName) "
-            "-Destination (Join-Path $target $exeName) -Force "
-            "-ErrorAction Stop\n"
-            "        }\n"
-            "        $ok = $true\n"
-            "    } catch {\n"
-            "        Start-Sleep -Milliseconds 250\n"
-            "    }\n"
-            "}\n"
-            "if (-not $ok) { exit 1 }\n"
-            "Remove-Item -LiteralPath $tmp -Recurse -Force "
-            "-ErrorAction SilentlyContinue\n"
-            "Set-Location -LiteralPath $game\n"
-            "$vbs = Join-Path $target 'launch-hidden.vbs'\n"
-            "if ($mode -eq 'package' -and (Test-Path -LiteralPath $vbs)) {\n"
-            "    Start-Process -FilePath 'wscript.exe' "
-            "-ArgumentList ('\"' + $vbs + '\"') -WorkingDirectory $game\n"
-            "} else {\n"
-            "    Start-Process -FilePath (Join-Path $target $exeName) "
-            "-ArgumentList @('--frames','0','--native') "
-            "-WorkingDirectory $game\n"
-            "}\n");
+    fputs(
+        "$deadline = (Get-Date).AddSeconds(120)\n"
+        "while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {\n"
+        "    if ((Get-Date) -gt $deadline) { exit 1 }\n"
+        "    Start-Sleep -Milliseconds 100\n"
+        "}\n"
+        "function Test-SafeRel([string]$rel) {\n"
+        "    if ([string]::IsNullOrWhiteSpace($rel)) { return $false }\n"
+        "    if ($rel.StartsWith('/') -or $rel.StartsWith('\\') -or "
+        "$rel.Contains(':')) { return $false }\n"
+        "    if ($rel.EndsWith('/') -or $rel.EndsWith('\\')) "
+        "{ return $false }\n"
+        "    foreach ($seg in ($rel -split '[\\\\/]')) {\n"
+        "        if ($seg -eq '' -or $seg -eq '.' -or $seg -eq '..') "
+        "{ return $false }\n"
+        "    }\n"
+        "    return $true\n"
+        "}\n"
+        "function Test-ProtectedRel([string]$rel) {\n"
+        "    $first = (($rel -split '[\\\\/]')[0]).ToLowerInvariant()\n"
+        "    if ($first -in @('saves','extracted_data','savestates',"
+        "'smk_config.ini','shadowrun (usa).sfc','shadowrun.log')) "
+        "{ return $true }\n"
+        "    if ($first -match '\\.(sfc|smc)$') { return $true }\n"
+        "    return $false\n"
+        "}\n"
+        "function Test-ControlRel([string]$rel) {\n"
+        "    $first = (($rel -split '[\\\\/]')[0]).ToLowerInvariant()\n"
+        "    return $first.StartsWith('.sr-update-')\n"
+        "}\n"
+        "function Get-Sha256([string]$path) {\n"
+        "    return (Get-FileHash -LiteralPath $path -Algorithm SHA256)"
+        ".Hash.ToLowerInvariant()\n"
+        "}\n"
+        "function Test-Manifest {\n"
+        "    $manifest = Join-Path $target '.sr-update-manifest'\n"
+        "    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) "
+        "{ return $false }\n"
+        "    $seen = 0\n"
+        "    foreach ($line in Get-Content -LiteralPath $manifest) {\n"
+        "        if ([string]::IsNullOrEmpty($line)) { continue }\n"
+        "        if ($line.Length -lt 67) { return $false }\n"
+        "        if ($line.Substring(64, 2) -ne '  ') { return $false }\n"
+        "        $want = $line.Substring(0, 64).ToLowerInvariant()\n"
+        "        if ($want -notmatch '^[0-9a-f]{64}$') { return $false }\n"
+        "        $rel = $line.Substring(66)\n"
+        "        if (!(Test-SafeRel $rel) -or (Test-ProtectedRel $rel) -or "
+        "(Test-ControlRel $rel)) { return $false }\n"
+        "        $fp = Join-Path $target ($rel -replace '/', '\\')\n"
+        "        if (!(Test-Path -LiteralPath $fp -PathType Leaf)) "
+        "{ return $false }\n"
+        "        try { $got = Get-Sha256 $fp } catch { return $false }\n"
+        "        if ($got -ne $want) { return $false }\n"
+        "        $seen++\n"
+        "    }\n"
+        "    return ($seen -gt 0)\n"
+        "}\n"
+        "function Test-BinaryManifest {\n"
+        "    $manifest = Join-Path $src '.sr-update-manifest'\n"
+        "    if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) "
+        "{ return $false }\n"
+        "    $exePath = Join-Path $target $exeName\n"
+        "    if (!(Test-Path -LiteralPath $exePath -PathType Leaf)) "
+        "{ return $false }\n"
+        "    try { $got = Get-Sha256 $exePath } catch { return $false }\n"
+        "    foreach ($line in Get-Content -LiteralPath $manifest) {\n"
+        "        if ([string]::IsNullOrEmpty($line) -or "
+        "$line.Length -lt 67) { continue }\n"
+        "        $want = $line.Substring(0, 64).ToLowerInvariant()\n"
+        "        $rel = $line.Substring(66)\n"
+        "        if ($rel -eq $exeName) { return ($got -eq $want) }\n"
+        "    }\n"
+        "    return $false\n"
+        "}\n"
+        "function Backup-Rel([string]$rel) {\n"
+        "    if (!(Test-SafeRel $rel)) "
+        "{ throw \"unsafe update path: $rel\" }\n"
+        "    if (Test-ProtectedRel $rel) "
+        "{ throw \"protected update path: $rel\" }\n"
+        "    $dst = Join-Path $target ($rel -replace '/', '\\')\n"
+        "    if (Test-Path -LiteralPath $dst) {\n"
+        "        $bak = Join-Path $backup ($rel -replace '/', '\\')\n"
+        "        $parent = Split-Path -Parent $bak\n"
+        "        if ($parent) { New-Item -ItemType Directory "
+        "-Path $parent -Force | Out-Null }\n"
+        "        Copy-Item -LiteralPath $dst -Destination $bak -Force "
+        "-ErrorAction Stop\n"
+        "    } else {\n"
+        "        $script:added.Add($rel)\n"
+        "    }\n"
+        "}\n"
+        "function Restore-Update {\n"
+        "    foreach ($rel in $added) {\n"
+        "        if (!(Test-SafeRel $rel) -or (Test-ProtectedRel $rel)) "
+        "{ continue }\n"
+        "        $fp = Join-Path $target ($rel -replace '/', '\\')\n"
+        "        if (Test-Path -LiteralPath $fp) {\n"
+        "            Remove-Item -LiteralPath $fp -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "        }\n"
+        "    }\n"
+        "    if (Test-Path -LiteralPath $backup) {\n"
+        "        Get-ChildItem -LiteralPath $backup -Recurse -File -Force | "
+        "ForEach-Object {\n"
+        "            $rel = $_.FullName.Substring($backup.Length)."
+        "TrimStart([char[]]@('\\','/')) -replace '\\\\', '/'\n"
+        "            if ((Test-SafeRel $rel) -and "
+        "!(Test-ProtectedRel $rel)) {\n"
+        "                $dst = Join-Path $target "
+        "($rel -replace '/', '\\')\n"
+        "                $parent = Split-Path -Parent $dst\n"
+        "                try {\n"
+        "                    if ($parent) { New-Item -ItemType Directory "
+        "-Path $parent -Force | Out-Null }\n"
+        "                    Copy-Item -LiteralPath $_.FullName "
+        "-Destination $dst -Force -ErrorAction Stop\n"
+        "                } catch {}\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "function Start-Game {\n"
+        "    try { Set-Location -LiteralPath $game } catch {}\n"
+        "    $vbs = Join-Path $target 'launch-hidden.vbs'\n"
+        "    if ($mode -eq 'package' -and "
+        "(Test-Path -LiteralPath $vbs)) {\n"
+        "        Start-Process -FilePath 'wscript.exe' "
+        "-ArgumentList ('\"' + $vbs + '\"') -WorkingDirectory $game\n"
+        "    } else {\n"
+        "        Start-Process -FilePath (Join-Path $target $exeName) "
+        "-ArgumentList @('--frames','0','--native') "
+        "-WorkingDirectory $game\n"
+        "    }\n"
+        "}\n"
+        "$backup = Join-Path $tmp 'backup'\n"
+        "$added = New-Object System.Collections.Generic.List[string]\n"
+        "$rmList = Join-Path $src '.sr-update-removes'\n"
+        "function Abort-Update {\n"
+        "    Restore-Update\n"
+        "    Remove-Item -LiteralPath $tmp -Recurse -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "    Start-Game\n"
+        "    exit 1\n"
+        "}\n"
+        "foreach ($p in @('saves','smk_config.ini','extracted_data',"
+        "'savestates','Shadowrun (USA).sfc','shadowrun.log')) {\n"
+        "    $rp = Join-Path $src $p\n"
+        "    if (Test-Path -LiteralPath $rp) {\n"
+        "        Remove-Item -LiteralPath $rp -Recurse -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "    }\n"
+        "}\n"
+        "Get-ChildItem -LiteralPath $src -File -Force "
+        "-ErrorAction SilentlyContinue | Where-Object { "
+        "$_.Name -match '\\.(sfc|smc)$' } | ForEach-Object { "
+        "Remove-Item -LiteralPath $_.FullName -Force "
+        "-ErrorAction SilentlyContinue }\n"
+        "try {\n"
+        "    if ($mode -eq 'package') {\n"
+        "        foreach ($f in (Get-ChildItem -LiteralPath $src -Recurse "
+        "-File -Force -ErrorAction Stop)) {\n"
+        "            $rel = $f.FullName.Substring($src.Length)."
+        "TrimStart([char[]]@('\\','/')) -replace '\\\\', '/'\n"
+        "            if ($rel -eq '.sr-update-removes') { continue }\n"
+        "            Backup-Rel $rel\n"
+        "        }\n"
+        "        if (Test-Path -LiteralPath $rmList -PathType Leaf) {\n"
+        "            foreach ($rel in (Get-Content -LiteralPath $rmList)) {\n"
+        "                if ([string]::IsNullOrWhiteSpace($rel)) "
+        "{ continue }\n"
+        "                if (!(Test-SafeRel $rel) -or "
+        "(Test-ProtectedRel $rel) -or (Test-ControlRel $rel)) "
+        "{ continue }\n"
+        "                $fp = Join-Path $target "
+        "($rel -replace '/', '\\')\n"
+        "                if (Test-Path -LiteralPath $fp -PathType Leaf) {\n"
+        "                    Backup-Rel $rel\n"
+        "                    Remove-Item -LiteralPath $fp -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "    } else {\n"
+        "        Backup-Rel $exeName\n"
+        "    }\n"
+        "} catch {\n"
+        "    Abort-Update\n"
+        "}\n"
+        "Remove-Item -LiteralPath $rmList -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "$ok = $false\n"
+        "for ($try = 0; $try -lt 20 -and -not $ok; $try++) {\n"
+        "    try {\n"
+        "        if ($mode -eq 'package') {\n"
+        "            Get-ChildItem -LiteralPath $src -Force | "
+        "ForEach-Object {\n"
+        "                Copy-Item -LiteralPath $_.FullName "
+        "-Destination $target -Recurse -Force -ErrorAction Stop\n"
+        "            }\n"
+        "        } else {\n"
+        "            Copy-Item -LiteralPath (Join-Path $src $exeName) "
+        "-Destination (Join-Path $target $exeName) -Force "
+        "-ErrorAction Stop\n"
+        "        }\n"
+        "        $ok = $true\n"
+        "    } catch {\n"
+        "        Start-Sleep -Milliseconds 250\n"
+        "    }\n"
+        "}\n"
+        "$verified = $false\n"
+        "if ($ok) {\n"
+        "    if ($mode -eq 'package') { $verified = Test-Manifest } "
+        "else { $verified = Test-BinaryManifest }\n"
+        "}\n"
+        "if (-not $verified) {\n"
+        "    Restore-Update\n"
+        "    Remove-Item -LiteralPath $tmp -Recurse -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "    Start-Game\n"
+        "    exit 1\n"
+        "}\n"
+        "Remove-Item -LiteralPath $tmp -Recurse -Force "
+        "-ErrorAction SilentlyContinue\n"
+        "Start-Game\n", f);
     fclose(f);
     return true;
 }
@@ -750,6 +1380,7 @@ static int SDLCALL update_install_thread(void *unused) {
     SDL_LockMutex(s_lock);
     snprintf(url, sizeof(url), "%s", s_asset_url);
     snprintf(latest, sizeof(latest), "%s", s_latest);
+    bool is_delta = s_asset_is_delta;
     SDL_UnlockMutex(s_lock);
     if (!url[0]) {
         install_fail("NO UPDATE PACKAGE FOUND FOR THIS SYSTEM.");
@@ -815,6 +1446,15 @@ static int SDLCALL update_install_thread(void *unused) {
     if (!find_package_root(stage, exe_name, root, sizeof(root))) {
         remove_temp_dir(tmp);
         install_fail("UPDATE PACKAGE IS INCOMPLETE.");
+        return 0;
+    }
+    install_set_status("VERIFYING UPDATE...");
+    char why[SR_UPDATE_STATUS_LEN] = {0};
+    if (!verify_update_preflight(root, target, exe_name, package_mode,
+                                 is_delta, why, sizeof(why))) {
+        remove_temp_dir(tmp);
+        install_fail(why[0] ? why
+                     : "UPDATE FAILED SANITY CHECK. NOTHING WAS CHANGED.");
         return 0;
     }
     char script[SR_UPDATE_PATH_MAX];

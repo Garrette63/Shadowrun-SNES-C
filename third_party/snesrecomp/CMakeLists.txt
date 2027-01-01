@@ -72,6 +72,7 @@ add_library(snesrecomp STATIC
     src/shader_gl.c
     src/launcher_screen.c
     src/version_update.c
+    src/sha256.c
     src/input.c
     src/mp_session.c
     src/savestate.c
