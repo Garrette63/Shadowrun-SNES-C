@@ -227,6 +227,24 @@ struct Ppu {
   uint16_t widePopupFlags[PPU_WIDE_POPUP_MAX];
   uint16_t widePopupTextStart[PPU_WIDE_POPUP_MAX];
   uint16_t widePopupTextLen[PPU_WIDE_POPUP_MAX];
+  // All active BG2 window records (including boxes that stay at their native
+  // centered position).  Relocated popups blank their old native copies only
+  // where no other still-native window sits on top; this prevents a moved box
+  // (e.g. a dialogue) from punching holes in a simultaneous centered choice
+  // box.  Indexed by the game's 0..15 window handle.
+  bool wideWindowActive[16];
+  int wideWindowX[16];
+  int wideWindowY[16];
+  int wideWindowW[16];
+  int wideWindowH[16];
+  int wideWindowPopup[16];   // index into widePopup* arrays, or -1 if not relocated
+  // Reconstructed native field health-bar tilemap cells (cols 19..30, rows
+  // 1..3), built from the same WRAM values $81AEDB uses.  Wide View draws the
+  // compact top-right bar from this instead of the live BG2 tilemap, which a
+  // dialogue/choice window may have overwritten before it was relocated.
+#define PPU_WIDE_HUD_BAR_COLS 12
+#define PPU_WIDE_HUD_BAR_ROWS 3
+  uint16_t wideHudBarTiles[PPU_WIDE_HUD_BAR_ROWS * PPU_WIDE_HUD_BAR_COLS];
 };
 
 enum { ppu_pixelOutputFormatXBGR = 0, ppu_pixelOutputFormatBGRX = 1 };

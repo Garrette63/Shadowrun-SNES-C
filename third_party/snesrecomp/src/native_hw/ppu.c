@@ -80,6 +80,9 @@ static int ppu_getPixelForMode7(Ppu* ppu, int x, int layer, bool priority);
 static bool ppu_getWindowState(Ppu* ppu, int layer, int x);
 static void ppu_evaluateSprites(Ppu* ppu, int line);
 static uint16_t ppu_getVramRemap(Ppu* ppu);
+static void ppuBuildWideHudBarTiles(Ppu* ppu);
+static bool ppu_wideHudBarPixelRaw(Ppu* ppu, int x, int y, int layer, uint16_t* out);
+static bool ppuPopupOldHide(const Ppu* ppu, int nx, int y);
 
 static void ppu_updateOutputGeometry(Ppu* ppu) {
   ppu->outputWidth = ppu->wideEnabled ? PPU_WIDE_WIDTH : 256;
@@ -125,6 +128,15 @@ Ppu* ppu_init(Snes* snes) {
     ppu->widePopupTextStart[i] = 0;
     ppu->widePopupTextLen[i] = 0;
   }
+  for(int i = 0; i < 16; i++) {
+    ppu->wideWindowActive[i] = false;
+    ppu->wideWindowX[i] = 0;
+    ppu->wideWindowY[i] = 0;
+    ppu->wideWindowW[i] = 0;
+    ppu->wideWindowH[i] = 0;
+    ppu->wideWindowPopup[i] = -1;
+  }
+  memset(ppu->wideHudBarTiles, 0, sizeof(ppu->wideHudBarTiles));
   ppu->wideUiBgValid = false;
   ppu->wideUiBgR = ppu->wideUiBgG = ppu->wideUiBgB = 0;
   ppu->wideWorldMapValid = false;
@@ -261,6 +273,15 @@ void ppu_reset(Ppu* ppu) {
   ppu->wideUiBgValid = false;
   ppu->wideKeepPanelUI = false;
   ppu->widePopupCount = 0;
+  for(int i = 0; i < 16; i++) {
+    ppu->wideWindowActive[i] = false;
+    ppu->wideWindowX[i] = 0;
+    ppu->wideWindowY[i] = 0;
+    ppu->wideWindowW[i] = 0;
+    ppu->wideWindowH[i] = 0;
+    ppu->wideWindowPopup[i] = -1;
+  }
+  memset(ppu->wideHudBarTiles, 0, sizeof(ppu->wideHudBarTiles));
   ppu->bgLineValid = false;
   for(int i = 0; i < 4; i++) {
     ppu->bgTileCache[i].valid = false;
@@ -685,32 +706,21 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
         }
         bool wideBorder = false;
         if(wideField) wideBorder = borderX || ly < 8 || ly >= 216;
-        /* Wide View: move only the native field health-bar tiles (BG2 columns
-         * 19..30, rows 1..3) to the compact top-right placement, leaving any
-         * window/menu tiles in that area untouched; mirror ppu_renderBgLine. */
-        bool barHide = false, barMove = false;
-        if(wideField && hudBarVisible && hudBarPresent && curLayer == 2) {
-          if(x >= 258 && y < 24) {
-            int sx = x - 106, sy = y + 9;
-            if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, sx, sy)))
-              barMove = true;
-          }
-          if(!barMove && x >= 200 && x < 296 && y >= 8 && y < 32) {
-            if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, x - 48, y)))
-              barHide = true;
-          }
-        }
-        // The field uses BG1 ($7000) and BG2 ($7400) as streamed world layers.
-        // Decode those from the complete WRAM field maps in Wide View so the
-        // center, border-replacement strips and extra side columns all share
-        // one authoritative, tear-free source. Anchored full-screen UI/menu
-        // panels and transitions stay on the centered native path.
-        // Wide View popup relocation: hide each popup's centered native copy
-        // and draw its shifted copy at the wide left/right edge.  Several
-        // popups can overlap/appear together, so scan all active boxes.
+        /* Reconstruct the compact Wide View health bar from WRAM and keep
+         * relocated popup blanking from erasing still-native boxes; mirror
+         * ppu_renderBgLine. */
+        bool barCell = false, barHide = false;
+        uint16_t barPacked = 0;
         int popupDraw = -1;
         bool popupHide = false;
         if(wideField && curLayer == 2) {
+          if(hudBarVisible && hudBarPresent) {
+            if(x >= 258 && y < 24)
+              barCell = ppu_wideHudBarPixelRaw(ppu, x, y, curLayer, &barPacked);
+            if(!barCell && x >= 200 && x < 296 && y >= 8 && y < 32 &&
+               ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, x - 48, y)))
+              barHide = true;
+          }
           for(int p = 0; p < ppu->widePopupCount; p++) {
             int dx0 = ppu->widePopupDstX[p];
             int dy0 = ppu->widePopupDstY[p];
@@ -718,13 +728,8 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
                y >= dy0 && y < dy0 + ppu->widePopupDstH[p]) {
               popupDraw = p; /* higher window handles draw on top */
             }
-            int oldX = ppu->widePopupX[p] + PPU_WIDE_MARGIN;
-            int oldY = ppu->widePopupY[p];
-            if(x >= oldX && x < oldX + ppu->widePopupW[p] &&
-               y >= oldY && y < oldY + ppu->widePopupH[p]) {
-              popupHide = true;
-            }
           }
+          popupHide = ppuPopupOldHide(ppu, cx, y);
         }
         if(popupDraw >= 0) {
           int p = popupDraw;
@@ -733,14 +738,15 @@ static inline __attribute__((always_inline)) int ppu_getPixel(Ppu* ppu, int x, i
             pixel = ppacked & 0x7fff;
           else
             pixel = 0;
-        } else if(popupHide) {
-          pixel = 0;
+        } else if(barCell) {
+          if(barPacked && (int)(barPacked >> 15) == (int)curPriority)
+            pixel = barPacked & 0x7fff;
+          else
+            pixel = 0;
         } else if(barHide) {
           pixel = 0;
-        } else if(barMove) {
-          int nx = (x - 106) + bg->hScroll;
-          int ny = (y + 9) + bg->vScroll;
-          pixel = ppu_getPixelForBgLayer(ppu, nx & 0x3ff, ny & 0x3ff, curLayer, curPriority);
+        } else if(popupHide) {
+          pixel = 0;
         } else if(worldWideMap && (curLayer == 0 || curLayer == 1)) {
           pixel = ppu_getPixelForWideMapBg(ppu, cx, ly, curLayer, curPriority);
         } else if(wideEnabled && !inCenter) {
@@ -1087,6 +1093,112 @@ static void ppuWideMapScroll(Ppu* ppu, int layer, int* scrollX, int* scrollY) {
   *scrollY = (sy & ~0xff) | regY;
 }
 
+/* Reconstruct the exact native BG2 field health-bar tilemap cells that
+ * $81AEDB writes into columns 19..30, rows 1..3, from the WRAM values it uses
+ * (maximum health $7E:3C00 and current health via the $8DB8E4 pointer =
+ * $7E:33DE).  Wide View draws the compact top-right bar from this instead of
+ * the live BG2 tilemap, which a dialogue/choice window may have overwritten
+ * before it was relocated. */
+static void ppuBuildWideHudBarTiles(Ppu* ppu) {
+  memset(ppu->wideHudBarTiles, 0, sizeof(ppu->wideHudBarTiles));
+  if(!ppu->snes || !ppu->snes->ram) return;
+  const uint8_t* ram = ppu->snes->ram;
+  unsigned maxhp = ram[0x3C00];
+  unsigned cur = ram[0x33DE];
+  if(maxhp == 0) return;
+  static const uint16_t mid_tiles[31] = {
+    0x2c08, 0x2c08, 0x2c09, 0x2c09, 0x2c0a, 0x2c0a, 0x2c0a,
+    0x2c0b, 0x2c0b, 0x2c0c, 0x2c0c, 0x2c0d, 0x2c0d, 0x2c0d,
+    0x2c0e, 0x2c0e, 0x2c0e, 0x2c0f, 0x2c0f, 0x2c10, 0x2c11,
+    0x2c11, 0x2c12, 0x2c12, 0x2c13, 0x2c13, 0x2c13, 0x2c14,
+    0x2c14, 0x2c15, 0x2c15
+  };
+  unsigned q = maxhp / 20u;
+  unsigned rem = maxhp % 20u;
+  int x = 0x14;
+  for(unsigned i = 0; i < q; i++) {
+    int col = 19 + x / 2;
+    if(col >= 19 && col <= 30) {
+      int off = col - 19;
+      ppu->wideHudBarTiles[0 * PPU_WIDE_HUD_BAR_COLS + off] = 0x2c05;
+      ppu->wideHudBarTiles[1 * PPU_WIDE_HUD_BAR_COLS + off] = 0x2c10;
+      ppu->wideHudBarTiles[2 * PPU_WIDE_HUD_BAR_COLS + off] = 0xac05;
+    }
+    x -= 2;
+    if(x < 0) break;
+  }
+  int term = 19 + x / 2;
+  if(term >= 19 && term <= 30) {
+    int off = term - 19;
+    if(rem) {
+      ppu->wideHudBarTiles[0 * PPU_WIDE_HUD_BAR_COLS + off] = 0x2c06;
+      ppu->wideHudBarTiles[1 * PPU_WIDE_HUD_BAR_COLS + off] = 0x2c15;
+      ppu->wideHudBarTiles[2 * PPU_WIDE_HUD_BAR_COLS + off] = 0xac06;
+    } else {
+      ppu->wideHudBarTiles[0 * PPU_WIDE_HUD_BAR_COLS + off] = 0x2c04;
+      ppu->wideHudBarTiles[1 * PPU_WIDE_HUD_BAR_COLS + off] = 0x2c07;
+      ppu->wideHudBarTiles[2 * PPU_WIDE_HUD_BAR_COLS + off] = 0xac04;
+    }
+  }
+  ppu->wideHudBarTiles[0 * PPU_WIDE_HUD_BAR_COLS + 11] = 0x6c04;
+  ppu->wideHudBarTiles[1 * PPU_WIDE_HUD_BAR_COLS + 11] = 0x6c07;
+  ppu->wideHudBarTiles[2 * PPU_WIDE_HUD_BAR_COLS + 11] = 0xec04;
+
+  unsigned a = cur + 19u;
+  if(rem) a -= 10u;
+  unsigned q2 = a / 20u;
+  unsigned r2 = a % 20u;
+  int y = (int)q - (int)q2;
+  x = 0x14;
+  while(y > 0) {
+    int col = 19 + x / 2;
+    if(col >= 19 && col <= 30)
+      ppu->wideHudBarTiles[1 * PPU_WIDE_HUD_BAR_COLS + (col - 19)] = 0x2c08;
+    x -= 2;
+    y--;
+    if(x < 0) break;
+  }
+  if(!(rem == 0u && cur == 0u)) {
+    unsigned idx = r2;
+    if(rem && cur < 11u) idx += 11u;
+    if(idx > 30u) idx = 30u;
+    int col = 19 + x / 2;
+    if(col >= 19 && col <= 30)
+      ppu->wideHudBarTiles[1 * PPU_WIDE_HUD_BAR_COLS + (col - 19)] =
+        mid_tiles[idx];
+  }
+}
+
+static inline uint16_t ppu_wideHudBarTileAt(const Ppu* ppu, int sx, int sy,
+                                            int layer) {
+  if(ppu->mode != 1) return 0;
+  const BgLayer* bg = &ppu->bgLayer[layer];
+  int px = (sx + bg->hScroll) & 0x3ff;
+  int py = (sy + bg->vScroll) & 0x3ff;
+  if(px >= 256 || py >= 256) return 0;
+  int col = px >> 3;
+  int row = py >> 3;
+  if(col < 19 || col > 30 || row < 1 || row > 3) return 0;
+  return ppu->wideHudBarTiles[(row - 1) * PPU_WIDE_HUD_BAR_COLS + (col - 19)];
+}
+
+static bool ppu_wideHudBarPixelRaw(Ppu* ppu, int x, int y, int layer,
+                                   uint16_t* out) {
+  if(!out || layer != 2 || x < 258 || y >= 24) return false;
+  int sx = x - 106;
+  int sy = y + 9;
+  uint16_t tile = ppu_wideHudBarTileAt(ppu, sx, sy, layer);
+  if(!tile) return false;
+  BgLayer* bg = &ppu->bgLayer[layer];
+  int px = (sx + bg->hScroll) & 0x3ff;
+  int py = (sy + bg->vScroll) & 0x3ff;
+  bool wideTiles = bg->bigTiles || ppu->mode == 5 || ppu->mode == 6;
+  int pix = ppu_decodeTilePixelRaw(ppu, layer, tile, px, py,
+                                   bitDepthsPerMode[ppu->mode][layer], wideTiles);
+  *out = pix ? (uint16_t)(pix | ((tile & 0x2000u) ? 0x8000u : 0u)) : 0u;
+  return true;
+}
+
 /* Locate field-mode BG2 popup windows that Wide View relocates to the wider
  * screen edges.  The game stores up to 16 window records ($7E:0242 active
  * flag, $7E:2000 tilemap base, $7E:2020 columns, $7E:2040 rows, $7E:2180
@@ -1108,20 +1220,39 @@ static void ppuWideMapScroll(Ppu* ppu, int layer, int* scrollX, int* scrollY) {
  * Multiple simultaneous boxes are supported (e.g. two-line thought stacks). */
 static void ppuUpdateWidePopups(Ppu* ppu) {
   ppu->widePopupCount = 0;
+  for(int i = 0; i < 16; i++) {
+    ppu->wideWindowActive[i] = false;
+    ppu->wideWindowX[i] = 0;
+    ppu->wideWindowY[i] = 0;
+    ppu->wideWindowW[i] = 0;
+    ppu->wideWindowH[i] = 0;
+    ppu->wideWindowPopup[i] = -1;
+  }
   if(!ppu->wideEnabled || !ppu->snes || !ppu->snes->ram) return;
   const uint8_t* ram = ppu->snes->ram;
-  for(int i = 0; i < 16 && ppu->widePopupCount < PPU_WIDE_POPUP_MAX; i++) {
+  for(int i = 0; i < 16; i++) {
     int h = i * 2;
     uint16_t active = (uint16_t)(ram[0x0242 + h] | (ram[0x0243 + h] << 8));
     if(active != 0xFFFFu) continue;
     uint16_t rows = (uint16_t)(ram[0x2040 + h] | (ram[0x2041 + h] << 8));
     uint16_t cols = (uint16_t)(ram[0x2020 + h] | (ram[0x2021 + h] << 8));
-    if(rows < 3u || cols < 3u || cols >= 30u) continue;
+    if(rows == 0 || cols == 0) continue;
     uint16_t tm = (uint16_t)(ram[0x2000 + h] | (ram[0x2001 + h] << 8));
     uint16_t tile = (uint16_t)(tm >> 1);
     int tx = tile & 31;
     int ty = tile >> 5;
     if(tx + (int)cols > 32 || ty + (int)rows > 32) continue;
+    int px = tx * 8;
+    int py = ty * 8;
+    int pw = (int)cols * 8;
+    int ph = (int)rows * 8;
+    ppu->wideWindowActive[i] = true;
+    ppu->wideWindowX[i] = px;
+    ppu->wideWindowY[i] = py;
+    ppu->wideWindowW[i] = pw;
+    ppu->wideWindowH[i] = ph;
+    ppu->wideWindowPopup[i] = -1;
+    if(rows < 3u || cols < 3u || cols >= 30u) continue;
     uint16_t flags = (uint16_t)(ram[0x2180 + h] | (ram[0x2181 + h] << 8));
     uint16_t textStart = (uint16_t)(ram[0x2060 + h] | (ram[0x2061 + h] << 8));
     uint16_t textLen = (uint16_t)(ram[0x20a0 + h] | (ram[0x20a1 + h] << 8));
@@ -1134,11 +1265,8 @@ static void ppuUpdateWidePopups(Ppu* ppu) {
     } else {
       continue;
     }
+    if(ppu->widePopupCount >= PPU_WIDE_POPUP_MAX) continue;
     int p = ppu->widePopupCount++;
-    int px = tx * 8;
-    int py = ty * 8;
-    int pw = (int)cols * 8;
-    int ph = (int)rows * 8;
     int textW = ((int)cols - 2) * 8;
     int textH = ((int)rows - 2) * 8;
     int dw = textW + 2 * (PPU_WIDE_POPUP_BORDER + PPU_WIDE_POPUP_PAD_X);
@@ -1179,7 +1307,37 @@ static void ppuUpdateWidePopups(Ppu* ppu) {
     ppu->widePopupFlags[p] = flags;
     ppu->widePopupTextStart[p] = textStart;
     ppu->widePopupTextLen[p] = textLen;
+    ppu->wideWindowPopup[i] = p;
   }
+}
+
+/* True when a native BG2 pixel is inside an old (relocated) popup rectangle
+ * that should be blanked.  If a separate active window is still native at
+ * that pixel and is on top (e.g. a centered Yes/No box drawn over a dialogue),
+ * keep it instead of punching a hole through it. */
+static bool ppuPopupOldHide(const Ppu* ppu, int nx, int y) {
+  bool covered = false;
+  for(int p = 0; p < ppu->widePopupCount; p++) {
+    if(nx >= ppu->widePopupX[p] &&
+       nx < ppu->widePopupX[p] + ppu->widePopupW[p] &&
+       y >= ppu->widePopupY[p] &&
+       y < ppu->widePopupY[p] + ppu->widePopupH[p]) {
+      covered = true;
+      break;
+    }
+  }
+  if(!covered) return false;
+  int owner = -1;
+  for(int i = 0; i < 16; i++) {
+    if(!ppu->wideWindowActive[i]) continue;
+    if(nx >= ppu->wideWindowX[i] &&
+       nx < ppu->wideWindowX[i] + ppu->wideWindowW[i] &&
+       y >= ppu->wideWindowY[i] &&
+       y < ppu->wideWindowY[i] + ppu->wideWindowH[i])
+      owner = i;
+  }
+  if(owner < 0) return true;
+  return ppu->wideWindowPopup[owner] >= 0;
 }
 
 static void ppuUpdateWideState(Ppu* ppu, int line) {
@@ -1192,7 +1350,10 @@ static void ppuUpdateWideState(Ppu* ppu, int line) {
   }
   const uint8_t* ram = ppu->snes ? ppu->snes->ram : NULL;
   ppuUpdateWidePopups(ppu);
-  if(line <= 1) ppu->wideKeepPanelUI = false;
+  if(line <= 1) {
+    ppu->wideKeepPanelUI = false;
+    ppuBuildWideHudBarTiles(ppu);
+  }
   /* $1F7E is set by the Start/Y full-screen character/status menu
    * ($80EA5E) and cleared when it closes ($80ECBF). Keep its native frame and
    * panel fill instead of treating the whole screen as transition cleanup. */
@@ -1404,40 +1565,24 @@ static void ppu_renderBgLine(Ppu* ppu, int y) {
       uint16_t packed = 0;
       bool border = wideField && (cx < 8 || cx >= 248 || ly < 8 || ly >= 216);
       bool inCenter = cx >= 0 && cx < 256;
-      /* The field health bar is the native BG2 tile block at columns 19..30,
-       * rows 1..3 (native pixels x 152..247, y 8..31; the bar grows leftward
-       * from the fixed right cap as max health rises). In Wide View move only
-       * the genuine health-bar tiles to a compact top-right placement (visible
-       * bar 5 px from the right edge and 5 px from the top; dx=+106, dy=-9)
-       * and hide only their old centered copies, leaving any dialogue/menu
-       * window tiles in the same region attached and untouched. */
-      if(wideField && hudBarVisible && hudBarPresent && layer == 2) {
-        if(x >= 258 && y < 24) {
-          int sx = x - 106;
-          int sy = y + 9;
-          if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, sx, sy))) {
-            int nx = (sx + bg->hScroll) & 0x3ff;
-            int ny = (sy + bg->vScroll) & 0x3ff;
-            dst[x] = ppu_getPixelForBgLayerRaw(ppu, nx, ny, layer);
-            continue;
-          }
-        }
-        if(x >= 200 && x < 296 && y >= 8 && y < 32) {
-          if(ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, x - 48, y))) {
-            dst[x] = 0;
-            continue;
-          }
-        }
-      }
       /* Wide View popup text boxes: active left/right-anchored BG2 windows
        * are scaled down and anchored to the wide screen corners.  Blank each
-       * centered native copy, then draw the scaled copy from its own source
-       * rectangle.  New copies win over old-copy blanking so overlapping
-       * boxes (e.g. an examine response and the pointer target-name label)
-       * never punch holes in each other. */
-      int popupDraw = -1;
+       * centered native copy only where no other still-native window sits on
+       * top; reconstruct the compact health bar from WRAM rather than the
+       * possibly window-overwritten BG2 tilemap. */
+      bool barCell = false;
+      uint16_t barPacked = 0;
+      bool barHide = false;
       bool popupHide = false;
+      int popupDraw = -1;
       if(wideField && layer == 2) {
+        if(hudBarVisible && hudBarPresent) {
+          if(x >= 258 && y < 24)
+            barCell = ppu_wideHudBarPixelRaw(ppu, x, y, layer, &barPacked);
+          if(!barCell && x >= 200 && x < 296 && y >= 8 && y < 32 &&
+             ppu_isHealthBarTile(ppu_bgTileEntry(ppu, 2, x - 48, y)))
+            barHide = true;
+        }
         for(int p = 0; p < ppu->widePopupCount; p++) {
           int dx0 = ppu->widePopupDstX[p];
           int dy0 = ppu->widePopupDstY[p];
@@ -1445,17 +1590,16 @@ static void ppu_renderBgLine(Ppu* ppu, int y) {
              y >= dy0 && y < dy0 + ppu->widePopupDstH[p]) {
             popupDraw = p; /* higher window handles draw on top */
           }
-          int oldX = ppu->widePopupX[p] + PPU_WIDE_MARGIN;
-          int oldY = ppu->widePopupY[p];
-          if(x >= oldX && x < oldX + ppu->widePopupW[p] &&
-             y >= oldY && y < oldY + ppu->widePopupH[p]) {
-            popupHide = true;
-          }
         }
+        popupHide = ppuPopupOldHide(ppu, cx, y);
       }
       if(popupDraw >= 0) {
         int p = popupDraw;
         packed = ppu_getWidePopupRaw(ppu, p, x, y, layer);
+      } else if(barCell) {
+        packed = barPacked;
+      } else if(barHide) {
+        packed = 0;
       } else if(popupHide) {
         packed = 0;
       } else if(worldWideMap && (layer == 0 || layer == 1)) {

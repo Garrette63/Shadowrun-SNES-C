@@ -295,10 +295,16 @@ verification/publish checklist are documented in
   View UI panel is covering the screen, so the overlay and player mana bar stay
   hidden through centered/black screen transitions. It also hides when the
   health bar's own BG2 tiles are no longer present (dialogue/menu windows drawn
-  over the HUD replace the bar tiles). In Wide View only genuine health-bar tiles are
-  relocated to the compact top-right position, so dialogue windows and
-  context-menu windows that share the same BG2 tilemap keep their corners and
-  borders attached. In addition, once Jake has at
+  over the HUD replace the bar tiles). In Wide View the compact top-right
+  health bar is reconstructed from the game's max/current-health WRAM values
+  (the same tiles `$81AEDB` draws) rather than copied from the live BG2
+  tilemap, so a dialogue or choice window that overwrote part of the native
+  bar can no longer leave the relocated bar clipped or garbled; the old native
+  bar tiles are still hidden so windows sharing the BG2 tilemap keep their
+  corners and borders attached. Relocated popup boxes also blank their old
+  native rectangles only where no other still-native window sits on top, so a
+  moved dialogue cannot punch holes in a simultaneous centered confirmation
+  box. In addition, once Jake has at
   least one point in his Magic attribute, the overlay draws a blue player mana
   bar directly beneath the player's health bar: same width and grey outline as
   the health bar, half its thickness, filled by current mana (`$7E:3C96`)
@@ -520,6 +526,15 @@ verification/publish checklist are documented in
   cadence; their damage and range stay unchanged. Turning it OFF restores the
   original heavy single-shot behavior. The purchasable Uzi itself always keeps
   its original automatic kind and the same mouse-held continuous fire.
+  **Firearms skill damage bonus** (native port): each raw Firearms skill level
+  adds 5% to the equipped firearm's base damage, additive per level, rounded to
+  the nearest whole point before the game's damage roll and armor subtraction.
+  Unlike the stock accuracy bonus (which starts at skill 3), this applies from
+  skill 1 onward. It affects the ranged weapon classes 0/1/2/3/6 only; melee
+  attacks are unchanged. The percentage is
+  `SR_FIREARMS_DAMAGE_PERCENT_PER_LEVEL` in `tools/shadowrun_native.c`; the
+  formula, rounding rule, examples, and retuning checklist are recorded in
+  `docs/BALANCE_TUNING.md`.
 
 - **Fast menu screens** (windowed/live play): the character/status screen and
   the Select-button menu normally wait one VBlank per VRAM transfer and per
