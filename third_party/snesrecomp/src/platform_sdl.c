@@ -42,6 +42,10 @@
 #define SR_PLATFORM_GETCWD getcwd
 #endif
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
 #ifdef SNESRECOMP_HAS_TTF
 #include <SDL_ttf.h>
 #endif
@@ -2551,6 +2555,21 @@ const char *platform_executable_path(char *out, size_t out_size) {
         out[0] = '\0';
         return NULL;
     }
+    return out;
+#elif defined(__APPLE__)
+    /* macOS has no /proc/self/exe; dyld provides the running executable's
+     * path.  Resolve symlinks so the updater replaces the real binary and
+     * restarts from the package directory rather than through a link. */
+    char buf[PATH_MAX];
+    uint32_t size = (uint32_t)sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return NULL;
+    buf[sizeof(buf) - 1] = '\0';
+    char resolved[PATH_MAX];
+    const char *path = buf;
+    if (realpath(buf, resolved) != NULL) path = resolved;
+    size_t len = strlen(path);
+    if (len == 0 || len >= out_size) return NULL;
+    memcpy(out, path, len + 1);
     return out;
 #else
     char buf[PATH_MAX];
