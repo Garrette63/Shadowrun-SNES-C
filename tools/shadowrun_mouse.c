@@ -93,8 +93,14 @@ static bool     s_script_targeting;
 static uint64_t s_script_target_frame;
 static bool     s_mouse_magic_menu_req;
 static uint64_t s_mouse_magic_menu_frame;
+static bool     s_corpse_hover_suppressed;
+static bool     s_in_target_scan;
+static bool     s_skip_target_label_text;
 extern void gen_80E658(void);
 extern void gen_80ECB4(void);
+extern void gen_80FA08(void);
+extern void gen_80F92D(void);
+extern void gen_80FE33(void);
 
 static uint16_t wread16(const uint8_t *w, uint32_t a) {
     return (uint16_t)(w[a] | ((uint16_t)w[a + 1] << 8));
@@ -135,29 +141,33 @@ static bool item_target_prompt_active(const uint8_t *w) {
 }
 
 /* The target name box sits in the bottom-right label area used by the glove
- * target scanner (row 23, right-aligned to column 30, 3 rows high).  When a
- * scripted target choice is cancelled, the normal $80BC8E out-of-range path
- * can be bypassed before it runs $80BE2B, leaving this window record active
- * after the prompt closes.  Close any leftover label records and restore the
- * window allocator's high-water handle so later windows reuse the freed slot. */
+ * target scanner (row 23, right-aligned to column 30, 3 rows high). */
+static bool is_target_label_window(const uint8_t *w, int i) {
+    if (!w || i < 0 || i >= 16) return false;
+    uint32_t off = (uint32_t)(i * 2);
+    if (wread16(w, 0x0242u + off) != 0xFFFFu) return false;
+    if (wread16(w, 0x2040u + off) != 3) return false;
+    /* Target-name labels are green (palette bit $0800); do not close other
+     * right-aligned 3-row notices that happen to use the same edge. */
+    if ((wread16(w, 0x2180u + off) & 0x0800u) == 0) return false;
+    uint16_t map = wread16(w, 0x2000u + off);
+    uint16_t cols = wread16(w, 0x2020u + off);
+    if (cols < 3 || cols > 29) return false;
+    uint16_t tile = (uint16_t)(map >> 1);
+    int tx = (int)(tile & 31u);
+    int ty = (int)(tile >> 5);
+    return ty == 23 && tx >= 1 && tx + (int)cols == 30;
+}
+
+/* When a scripted target choice is cancelled, the normal $80BC8E out-of-range
+ * path can be bypassed before it runs $80BE2B, leaving this window record
+ * active after the prompt closes.  Close any leftover label records and restore
+ * the window allocator's high-water handle so later windows reuse the freed slot. */
 static void release_target_label_windows(uint8_t *w) {
     bool changed = false;
     for (int i = 0; i < 16; i++) {
-        uint32_t active_addr = 0x0242u + (uint32_t)(i * 2);
-        if (wread16(w, active_addr) != 0xFFFFu) continue;
-        if (wread16(w, 0x2040u + (uint32_t)(i * 2)) != 3) continue;
-        /* Target-name labels are green (palette bit $0800); do not close other
-         * right-aligned 3-row notices that happen to use the same edge. */
-        if ((wread16(w, 0x2180u + (uint32_t)(i * 2)) & 0x0800u) == 0)
-            continue;
-        uint16_t map = wread16(w, 0x2000u + (uint32_t)(i * 2));
-        uint16_t cols = wread16(w, 0x2020u + (uint32_t)(i * 2));
-        if (cols < 3 || cols > 29) continue;
-        uint16_t tile = (uint16_t)(map >> 1);
-        int tx = (int)(tile & 31u);
-        int ty = (int)(tile >> 5);
-        if (ty != 23 || tx < 1 || tx + (int)cols != 30) continue;
-        wwrite16(w, active_addr, 0x0000u);
+        if (!is_target_label_window(w, i)) continue;
+        wwrite16(w, 0x0242u + (uint32_t)(i * 2), 0x0000u);
         changed = true;
     }
     if (!changed) return;
@@ -171,6 +181,125 @@ static void release_target_label_windows(uint8_t *w) {
     /* $0220 is the highest active window handle; when no window is active it
      * uses $FFFE so the next open increments to handle 0. */
     wwrite16(w, 0x0220u, highest < 0 ? 0xFFFEu : (uint16_t)(highest * 2));
+}
+
+/* Cleanly close target-name windows through the game's own $80FA08 routine.
+ * Merely clearing the active record leaves the already-uploaded BG2 tilemap
+ * (and Wide View's native copy) showing the old label at the non-wide position;
+ * $80FA08 also frees the text allocator and $81AD4E rebuilds/uploads the BG2
+ * window tilemap without the closed label. */
+static void close_target_label_windows_game(uint8_t *w) {
+    for (int pass = 0; pass < 16; pass++) {
+        int highest = -1;
+        for (int i = 15; i >= 0; i--) {
+            if (is_target_label_window(w, i)) {
+                highest = i;
+                break;
+            }
+        }
+        if (highest < 0) break;
+        wwrite16(w, 0x0000u, (uint16_t)(highest * 2));
+        gen_80FA08();
+    }
+}
+
+/* Return the context-menu action bits the field input handler would use for
+ * a target object ($80:BF1B/$80:BFCB): walk the object's script chain through
+ * $038E until the non-negative $0BBE action word, then mask the recognized
+ * menu bits ($67F2).  Zero means B has no context option to offer. */
+static uint16_t target_context_action_mask(const uint8_t *w, uint16_t target) {
+    if (!w || target >= 0x58u || (target & 1u)) return 0;
+    uint16_t x = wread16(w, 0x136Cu + target);
+    if (x & 0x8000u) return 0;
+    for (int guard = 0; guard < 32; guard++) {
+        if (x >= 0x58u) return 0;
+        uint16_t events = wread16(w, 0x0BBEu + x);
+        if ((events & 0x8000u) == 0)
+            return (uint16_t)(events & 0x67F2u);
+        uint16_t next = wread16(w, 0x038Eu + x);
+        if (next >= 0x58u || next == x || (next & 0x8000u)) return 0;
+        x = next;
+    }
+    return 0;
+}
+
+/* Corpse targets (kind $0099, shown as "body") keep their target-name label
+ * even after their script has ended and they have no context options.  Hide
+ * that mouse-over info in hand mode while leaving the target words intact so
+ * the scanner does not rebuild the label every frame. */
+static bool target_is_optionless_corpse(const uint8_t *w) {
+    if (!w) return false;
+    if (wread16(w, 0x01F6u) != 0x0099u) return false;
+    uint16_t target = wread16(w, 0x01FAu);
+    if (target >= 0x58u || (target & 1u)) return false;
+    if (wread16(w, 0x3F04u + target) != 0x0099u) return false;
+    return target_context_action_mask(w, target) == 0;
+}
+
+static void suppress_optionless_corpse_hover(uint8_t *w) {
+    if (!w) return;
+    if (!target_is_optionless_corpse(w)) {
+        if (s_corpse_hover_suppressed) {
+            s_corpse_hover_suppressed = false;
+            /* If a previously suppressed corpse gained context options while
+             * still targeted, clear the target once so the scanner rebuilds
+             * its name label on the next frame. */
+            if (wread16(w, 0x01F6u) == 0x0099u &&
+                wread16(w, 0x01FAu) < 0x58u) {
+                wwrite16(w, 0x01F6u, 0xFFFFu);
+                wwrite16(w, 0x01FAu, 0xFFFFu);
+            }
+        }
+        return;
+    }
+    /* Normally the scanner's label open is already skipped by our $80F92D
+     * wrapper; close any label that was already active before this hover. */
+    close_target_label_windows_game(w);
+    s_corpse_hover_suppressed = true;
+}
+
+/* True when the pending $80F92D call is the glove scanner building its green
+ * bottom-right target-name box (row 23, right-aligned to column 30, 3 rows). */
+static bool target_label_open_args(const uint8_t *w) {
+    if (!w) return false;
+    uint16_t tx = wread16(w, 0x0000u);
+    uint16_t cols = wread16(w, 0x0004u);
+    if (wread16(w, 0x0002u) != 23u) return false;
+    if (wread16(w, 0x0006u) != 3u) return false;
+    if ((wread16(w, 0x0008u) & 0x0800u) == 0) return false;
+    return cols >= 3u && cols <= 29u && tx >= 1u && tx + cols == 30u;
+}
+
+/* Pick an unused window handle so the scanner's later $80BE2B close can call
+ * $80FA08 safely even though we skipped actually opening the label. */
+static uint16_t dummy_window_handle_offset(const uint8_t *w) {
+    for (int i = 15; i >= 0; i--) {
+        if (wread16(w, 0x0242u + (uint32_t)(i * 2)) != 0xFFFFu)
+            return (uint16_t)(i * 2);
+    }
+    return 0x001Eu;
+}
+
+/* Skip creating target-name labels for optionless corpses inside the scanner.
+ * Letting the label open and then closing it after $80BC8E returns still shows
+ * it for a frame because opening uploads the box tilemap immediately. */
+static void sr_f92d_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    if (w && s_in_target_scan && !s_skip_target_label_text &&
+        target_label_open_args(w) && target_is_optionless_corpse(w)) {
+        wwrite16(w, 0x0000u, dummy_window_handle_offset(w));
+        s_skip_target_label_text = true;
+        return;
+    }
+    gen_80F92D();
+}
+
+static void sr_fe33_wrapper(void) {
+    if (s_skip_target_label_text) {
+        s_skip_target_label_text = false;
+        return;
+    }
+    gen_80FE33();
 }
 
 static bool cursor_target_choice_active(const uint8_t *w) {
@@ -1252,10 +1381,16 @@ static void sr_be3d_wrapper(void) {
              * mouse play, but pause the emulated clock for this extra scan so
              * it cannot steal frame time and cause stutter. */
             if (s_move_bits) recomp_clock_pause();
+            s_in_target_scan = true;
             gen_80BC8E();
+            s_in_target_scan = false;
+            s_skip_target_label_text = false;
             if (s_move_bits) recomp_clock_resume();
             wwrite16(w, 0x01F0, cx);
             wwrite16(w, 0x01F2, cy);
+            if (wread16(w, 0x01F4u) == 0xFFFFu &&
+                !cursor_target_mode_active(w) && !s_script_targeting)
+                suppress_optionless_corpse_hover(w);
             return;
         }
     }
@@ -1275,10 +1410,16 @@ static void sr_bc8e_wrapper(void) {
             uint16_t cx = wread16(w, 0x01F0);
             uint16_t cy = wread16(w, 0x01F2);
             if (s_move_bits) recomp_clock_pause();
+            s_in_target_scan = true;
             gen_80BC8E();
+            s_in_target_scan = false;
+            s_skip_target_label_text = false;
             if (s_move_bits) recomp_clock_resume();
             wwrite16(w, 0x01F0, cx);
             wwrite16(w, 0x01F2, cy);
+            if (wread16(w, 0x01F4u) == 0xFFFFu &&
+                !cursor_target_mode_active(w) && !s_script_targeting)
+                suppress_optionless_corpse_hover(w);
             return;
         }
     }
@@ -1481,4 +1622,6 @@ void sr_mouse_register(void) {
     func_table_register(0x81AC6Bu, sr_81ac6b_wrapper);
     func_table_register(0x81AC85u, sr_81ac85_wrapper);
     func_table_register(0x81AC7Fu, sr_81ac7f_wrapper);
+    func_table_register(0x80F92Du, sr_f92d_wrapper);
+    func_table_register(0x80FE33u, sr_fe33_wrapper);
 }
