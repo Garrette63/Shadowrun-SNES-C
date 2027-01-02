@@ -12,6 +12,7 @@
 
 extern Snes *snesrecomp_get_snes(void);
 extern void gen_8088EB(void) __attribute__((weak));
+extern void gen_808A43(void);
 static uint16_t sr_wram_rd16(const uint8_t *w, uint32_t off);
 
 /* Gunshot sound pending markers (Options -> Enhanced Sound).
@@ -1970,6 +1971,40 @@ static void sr_damage_wrapper(void) {
     }
 }
 
+/* Firearms skill damage bonus: +5% of the weapon's base damage per raw
+ * Firearms skill level.  $80:8860 loads the firing character's Firearms byte
+ * ($7E:3C01) into DP $AB and the weapon damage into DP $A5 just before the
+ * shared attack setup calls $80:8A43 (which clamps the accuracy bonus to
+ * max(skill - 2, 0)) and then $80:8904.  Boost $A5 here only for the ranged
+ * weapon classes handled by $80:8904 (0/1/2/3 and 6), before the game rolls
+ * 1..damage and subtracts armor.  Rounded to the nearest whole damage point.
+ * BALANCE KNOB: change SR_FIREARMS_DAMAGE_PERCENT_PER_LEVEL below to retune;
+ * the formula, rounding rule, scope, examples, and test steps are recorded in
+ * docs/BALANCE_TUNING.md. */
+#define SR_FIREARMS_DAMAGE_PERCENT_PER_LEVEL 5u  /* percent of base damage per raw skill level */
+static void sr_firearms_damage_wrapper(void) {
+    uint8_t *w = bus_get_wram();
+    if (w) {
+        uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
+        uint16_t cls = sr_wram_rd16(w, (uint32_t)((dp + 0xA2u) & 0xFFFFu));
+        if (cls < 4u || cls == 6u) {
+            uint16_t skill = sr_wram_rd16(w, (uint32_t)((dp + 0xABu) & 0xFFFFu));
+            uint16_t damage = sr_wram_rd16(w, (uint32_t)((dp + 0xA5u) & 0xFFFFu));
+            if (skill && damage) {
+                uint32_t scaled = (uint32_t)damage *
+                    (100u + (uint32_t)skill *
+                     SR_FIREARMS_DAMAGE_PERCENT_PER_LEVEL);
+                uint32_t boosted = (scaled + 50u) / 100u;
+                if (boosted > 0xFFFFu) boosted = 0xFFFFu;
+                if (boosted != damage)
+                    sr_wram_wr16(w, (uint32_t)((dp + 0xA5u) & 0xFFFFu),
+                                 (uint16_t)boosted);
+            }
+        }
+    }
+    gen_808A43();
+}
+
 static void sr_spell_target_wrapper(void) {
     uint8_t *w = bus_get_wram();
     uint16_t dp = (uint16_t)(g_cpu.DP & 0xFFFFu);
@@ -2053,6 +2088,7 @@ void sr_native_register(void) {
     if (vm_register_all) vm_register_all();
     if (vm_resume_register_all) vm_resume_register_all();
     if (vm_fn_808691) func_table_register(0x808691u, sr_damage_wrapper);
+    func_table_register(0x808A43u, sr_firearms_damage_wrapper);
     if (gen_8088EB) func_table_register(0x8088EBu, sr_gun_sound_wrapper);
     if (gen_808CCF) func_table_register(0x808CCFu, sr_spell_target_wrapper);
     if (gen_80A7C2) func_table_register(0x80A7C2u, sr_corpse_spawn_wrapper);

@@ -74,6 +74,26 @@ Range 2 = 3/8, Range 3 = 4/8, and Range 6 = 7/8. The separate proximity check
 (`|dx|`, `|dy|`, `|dz| < $40`) applies only to the close/melee weapon classes
 4/5, not to the firearms in the table above.
 
+### Native Firearms skill damage bonus
+
+The native port adds a damage bonus on top of the stock accuracy formula: each
+raw Firearms skill level adds 5% of the weapon's base damage, additive with
+other levels:
+
+```text
+damage = round(weapon damage * (1 + 0.05 * FirearmsSkill))
+```
+
+The bonus is applied before the damage roll (`1..damage`) and armor subtraction,
+rounded to the nearest whole point. Only the ranged classes handled by
+`$80:8904` (0/1/2/3/6) receive it; melee classes 4/5 do not. The implementation
+is `sr_firearms_damage_wrapper()` around `$80:8A43` in
+`tools/shadowrun_native.c`, which reads the raw skill from DP `$AB` before the
+stock `max(skill - 2, 0)` accuracy clamp and scales DP `$A5`; the percentage is
+`SR_FIREARMS_DAMAGE_PERCENT_PER_LEVEL`. See `docs/BALANCE_TUNING.md` for the
+full balance-change record, worked examples, and instructions for retuning the
+percentage or rounding rule.
+
 ## Shop logic and availability
 
 Shop stock is attached to map placements, not to a global inventory table.
