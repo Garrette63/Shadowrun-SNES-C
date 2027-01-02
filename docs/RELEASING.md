@@ -51,7 +51,7 @@ when a `v*` tag is pushed.  The workflow uploads everything in
    and let it increment the latest tag's patch number:
 
    ```bash
-   bash tools/release_native.sh v1.0.32
+   bash tools/release_native.sh v1.0.33
    # or: bash tools/release_native.sh   # latest tag + 1 patch
    ```
 
@@ -86,14 +86,14 @@ Useful variants while debugging:
 
 ```bash
 # Reuse the current build/srrun_native (no phase9 run)
-bash tools/release_native.sh v1.0.32 --skip-verify
+bash tools/release_native.sh v1.0.33 --skip-verify
 # Only re-package Linux (skip cross builds)
-bash tools/release_native.sh v1.0.32 --skip-verify --skip-windows --skip-macos
+bash tools/release_native.sh v1.0.33 --skip-verify --skip-windows --skip-macos
 # Skip delta packages
-bash tools/release_native.sh v1.0.32 --skip-deltas
+bash tools/release_native.sh v1.0.33 --skip-deltas
 # Rebuild just one platform
-VERSION=v1.0.32 bash tools/build_windows_native.sh
-VERSION=v1.0.32 bash tools/build_macos_native.sh
+VERSION=v1.0.33 bash tools/build_windows_native.sh
+VERSION=v1.0.33 bash tools/build_macos_native.sh
 ```
 
 ## Delta update packages
@@ -106,9 +106,9 @@ removed files are listed in `.sr-update-removes`. The delta is archived with the
 same format as the full package:
 
 ```text
-shadowrun-native-linux-x86_64-delta-v1.0.31-to-v1.0.32.tar.gz
-shadowrun-native-windows-x86_64-delta-v1.0.31-to-v1.0.32.zip
-shadowrun-native-macos-universal-delta-v1.0.31-to-v1.0.32.zip
+shadowrun-native-linux-x86_64-delta-v1.0.32-to-v1.0.33.tar.gz
+shadowrun-native-windows-x86_64-delta-v1.0.32-to-v1.0.33.zip
+shadowrun-native-macos-universal-delta-v1.0.32-to-v1.0.33.zip
 ```
 
 Each package (full or delta) contains a `.sr-update-manifest` listing the
@@ -152,10 +152,10 @@ Once `tools/release_native.sh` reports success:
 
 ```bash
 git add -f release-assets
-git commit -m "Release v1.0.32 assets"
-git tag -a v1.0.32 -m "Shadowrun Native v1.0.32"
+git commit -m "Release v1.0.33 assets"
+git tag -a v1.0.33 -m "Shadowrun Native v1.0.33"
 git push origin main
-git push origin v1.0.32
+git push origin v1.0.33
 ```
 
 `release-assets/` is intentionally ignored by `.gitignore`; `git add -f` adds
@@ -167,7 +167,7 @@ the same tag and publishes a new GitHub release titled
 Verify the published release:
 
 ```bash
-git show v1.0.32:release-assets/SHA256SUMS.txt
+git show v1.0.33:release-assets/SHA256SUMS.txt
 curl -s https://api.github.com/repos/Garrette63/Shadowrun-SNES-C/releases/latest \
   | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["tag_name"]); print("\n".join(a["name"] for a in d["assets"]))'
 ```
