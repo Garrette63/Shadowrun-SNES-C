@@ -648,6 +648,17 @@ extern void gen_80B1DB(void) __attribute__((weak));
  * header values restored on the object. */
 #define SR_CORPSE_SLOTS             0x58u
 #define SR_CORPSE_KIND              0x0099u
+/* Frame-header world extents for the shared custom corpse frame (bytes 3..7).
+ * The target scanner ($80:BC8E) derives the hand-cursor interaction box from
+ * these arrays; all-zero extents collapse the box so the corpse cannot be
+ * targeted or examined.  They cover the 34x14 two-cell lying sprite and leave
+ * Z at 0 so the body stays on the floor; OAM placement still comes from the
+ * piece-list trailer bounds. */
+#define SR_CORPSE_BOUND_XMIN        (-8)
+#define SR_CORPSE_BOUND_XMAX        10
+#define SR_CORPSE_BOUND_YMIN        (-8)
+#define SR_CORPSE_BOUND_YMAX        8
+#define SR_CORPSE_BOUND_Z           0
 #define SR_CORPSE_BLOOD_POOL_FRAME  1u
 #define SR_CORPSE_CUSTOM_FRAME      1u
 #define SR_CORPSE_GENERIC_FRAME     2u
@@ -1535,16 +1546,43 @@ static void sr_corpse_frame_wrapper(void) {
     }
 }
 
-/* Drop variant bookkeeping when a custom corpse slot is reused/removed. */
+/* Apply the shared custom corpse frame's targetable world extents to an
+ * object.  Called both when a custom corpse frame is selected and every NMI
+ * so existing save states created when these extents were zero still become
+ * targetable/interactive. */
+static void sr_corpse_apply_bounds(uint8_t *w, uint16_t slot) {
+    if (!w || slot >= SR_CORPSE_SLOTS) return;
+    sr_wram_wr16(w, 0x421Cu + slot, (uint16_t)(int16_t)SR_CORPSE_BOUND_XMIN);
+    sr_wram_wr16(w, 0x4274u + slot, (uint16_t)(int16_t)SR_CORPSE_BOUND_XMAX);
+    sr_wram_wr16(w, 0x42CCu + slot, (uint16_t)(int16_t)SR_CORPSE_BOUND_YMIN);
+    sr_wram_wr16(w, 0x4324u + slot, (uint16_t)(int16_t)SR_CORPSE_BOUND_YMAX);
+    sr_wram_wr16(w, 0x437Cu + slot, (uint16_t)(int16_t)SR_CORPSE_BOUND_Z);
+}
+
+/* Drop variant bookkeeping when a custom corpse slot is reused/removed, and
+ * keep custom corpse cursor bounds intact after save-state loads. */
 static void sr_corpse_tick(uint8_t *w) {
     for (uint16_t slot = 0; slot < SR_CORPSE_SLOTS; slot += 2u) {
         uint8_t variant = s_corpse_variants[slot >> 1];
-        if (variant == 0) continue;
         if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND) {
-            s_corpse_variants[slot >> 1] = 0;
-            s_corpse_dirs[slot >> 1] = 0;
-            s_corpse_face_down[slot >> 1] = 0;
+            if (variant != 0) {
+                s_corpse_variants[slot >> 1] = 0;
+                s_corpse_dirs[slot >> 1] = 0;
+                s_corpse_face_down[slot >> 1] = 0;
+            }
+            continue;
         }
+        if ((sr_wram_rd16(w, 0x1054u + slot) & 0x7FFFu) !=
+            SR_CORPSE_CUSTOM_FRAME) continue;
+        bool custom = variant != 0;
+        if (!custom) {
+            uint8_t art = 0, dir = 0;
+            bool face_down = false;
+            custom = sr_corpse_decode_meta(
+                sr_wram_rd16(w, SR_CORPSE_META_ADDR + slot),
+                &art, &dir, &face_down);
+        }
+        if (custom) sr_corpse_apply_bounds(w, slot);
     }
 }
 
@@ -1692,6 +1730,7 @@ static void sr_corpse_select_art(uint16_t slot) {
     if (sr_wram_rd16(w, SR_ACTOR_KIND_BASE + slot) != SR_CORPSE_KIND) return;
     if ((sr_wram_rd16(w, 0x1054u + slot) & 0x7FFFu) !=
         SR_CORPSE_CUSTOM_FRAME) return;
+    sr_corpse_apply_bounds(w, slot);
     /* Keep the object's palette key on the living enemy palette even if the
      * frame command ran before the spawn wrapper recorded the variant. */
     sr_wram_wr16(w, 0x1264u + slot, palette_key);

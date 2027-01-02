@@ -130,14 +130,19 @@ that palette has no green/pink entries.
 For Massive Orc the shared custom frame header is:
 
 ```
-1C 0C 06 00 00 00 00 00
+1C 0C 06 F8 0A F8 08 00
 ```
 
 - `1C 0C`: stock 12-step death-remains timing.
 - `06`: default living Massive Orc palette key (overridden per object for
   other actor kinds).
-- `00 00 00 00 00`: zero X/Y extents and zero Z offset (lying on the floor;
-  also prevents a giant cursor target box).
+- `F8 0A F8 08 00`: signed world extents X `-8..+10`, Y `-8..+8`, Z `0`.
+  The cursor target scanner (`$80:BC8E`) derives the hand-cursor interaction
+  box from the frame extents; all-zero extents collapse that box so the corpse
+  can never be targeted or examined. These extents cover the rendered 34x14
+  two-cell lying sprite without changing OAM placement, and Z `0` keeps the
+  body on the floor. `sr_corpse_apply_bounds()` also reapplies them at runtime
+  so existing save states created with zero extents become interactable again.
 
 ### 2.3 Extract enemy tile art
 
@@ -507,10 +512,16 @@ For the enemy corpse implementation, the following was verified:
 6. **Stock paths**: script `$0152`, stock generic corpse frame 0/2, and actor
    `$1936` blood-pool fallback still work; `$1936` redirects to frame 0 with
    original extents `FFFC,0005,FFF8,0008,0004`.
-7. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
+7. **Corpse interaction**: with the live slot-2 save (custom orc corpse stored
+   with zero extents), cursor targeting over the corpse acquires kind `$0099`
+   and shows `body` / `Examine`; walking within interaction range and examining
+   shows `Worn Leather Jacket` and moves the Leather Jacket item actor to the
+   corpse. Existing saves with zero extents are repaired by
+   `sr_corpse_tick()` / `sr_corpse_select_art()`.
+8. **Full regression**: `bash tools/phase9_native.sh` passes all strict-native
    scenarios (`5800/5800`, `3000/3000`, `2400/2400`, `10000/10000`,
    `14000/14000`, fallback `0`).
-8. **All enemy kinds**: a probe spawning kind `$0099` / script `$0152` for
+9. **All enemy kinds**: a probe spawning kind `$0099` / script `$0152` for
    representative actor types across the 239 non-empty enemy sprite kinds
    (including actor types outside `s_corpse_defs[]`, resolved dynamically from
    the actor definition table) verifies frame 1, the expected living palette
@@ -711,8 +722,13 @@ Confirm:
    also position the OAM origin; do not use vertical poses/trailers (`08 2A`
    shifted the body and set `$1474` bit `$0800`, skipping the `$141C` decal
    flag). Map north/south facing to the horizontal E/W poses instead.
-9. **Zero extents/z in the frame header** prevent the corpse from floating
-   above the floor; the stock corpse frame used zero extents/z after the fix.
+9. **Keep nonzero frame-header extents for interactive corpses.** The target
+   scanner (`$80:BC8E`) computes the cursor/Examine hit box from the frame
+   header extents; all-zero extents made custom corpses completely
+   untargetable. Use extents matching the lying sprite (`F8 0A F8 08 00` for
+   the 34x14 two-cell corpse) and keep Z byte 7 at `0` so the body stays on
+   the floor. OAM positioning comes from the piece-list trailer bounds, not
+   these extents.
 10. **`$1936` / script `$0282` is the only other frame-1 user.** Redirect it
     to frame 0 and restore its original frame-1 extents/z values whenever
     repurposing frame 1.
